@@ -1117,4 +1117,9 @@
     <string name="members_transfer_changed">Someone has just changed this member’s role. Check it and try again.</string>
     <string name="members_transfer_unknown">No answer from the server: the workspace may already have a new owner. Check your connection and try again: if it has already been transferred, nothing will change.</string>
     <string name="members_transfer_done">%1$s is now the owner. You are an admin.</string>
+
+    <!-- People with a blocked account in the member lists (UL-1109). -->
+    <string name="members_blocked">Blocked</string>
+    <string name="members_remove_body_blocked">%1$s will lose access to the workspace, its projects and channels, and their tasks will have no assignee. They can come back by a new invitation only after their account is unblocked.</string>
+    <string name="channel_remove_description_blocked">They will lose access to this private channel and its history. They can come back by a new invitation only after their account is unblocked.</string>
 </resources>

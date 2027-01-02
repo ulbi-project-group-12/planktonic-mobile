@@ -1,6 +1,7 @@
 package app.mobile.workspace
 
 import app.mobile.api.apis.WorkspaceApi
+import app.mobile.api.apis.WorkspaceApi.IncludeBlockedWorkspaceListMembers
 import app.mobile.api.apis.WorkspaceOwnershipApi
 import app.mobile.api.models.InviteCreateRequest
 import app.mobile.auth.Reauthentication
@@ -46,7 +47,9 @@ sealed interface MemberChange {
     val name: String
 
     data class SetRole(override val userId: String, override val name: String, val role: WorkspaceRole) : MemberChange
-    data class Remove(override val userId: String, override val name: String) : MemberChange
+
+    /** [blockedAs]: their role, when their account is blocked. Then the list names them only to whom it lets remove them. */
+    data class Remove(override val userId: String, override val name: String, val blockedAs: WorkspaceRole? = null) : MemberChange
 
     /** The workspace is handed over to them (UL-1019). */
     data class Transfer(override val userId: String, override val name: String) : MemberChange
@@ -103,6 +106,9 @@ data class WorkspaceMembersState(
  * Nothing is shown before the server said it. A change goes out once and is never repeated by itself; the row changes with its answer. Rows and the
  * reader's role come from one read, and only from one that was asked for after the last connect, the last refusal and the last answer to a change: each of
  * them replaces the read that is out. What a change is refused with is followed by one read, whatever that one says.
+ *
+ * This list alone also has the people whose account is blocked (UL-1109), when the reader may remove them. It stays in here: the names of the authors, the
+ * mentions, the assignees and "New message" read their own, without them.
  *
  * A transfer of the workspace may be asked to confirm who the reader is ([reauthentication]). It goes on only while the reader is at it: closing its dialog
  * ([endTransfer]), leaving the screen or the workspace ([leaveTransfers]), a refusal of the workspace and a sign-out end it, and nothing more is sent.
@@ -314,9 +320,9 @@ class WorkspaceMembersRepository @Inject constructor(
         val slug = one.place.slug
         val answer = attempt {
             coroutineScope {
-                val people = async { hearingWorkspace(tasks, slug) { api { workspaceListMembers(slug) } } }
+                val people = async { hearingWorkspace(tasks, slug) { api { workspaceListMembers(slug, IncludeBlockedWorkspaceListMembers.TRUE) } } }
                 val own = async { hearingWorkspace(tasks, slug) { api { workspaceGetBySlug(slug) } } }
-                Answer(people.await().map { WorkspaceMember("${it.userId}", it.name, WorkspaceRole.of(it.role)) }, WorkspaceRole.of(own.await().role))
+                Answer(people.await().map { WorkspaceMember("${it.userId}", it.name, WorkspaceRole.of(it.role), isBlocked = it.blocked == true) }, WorkspaceRole.of(own.await().role))
             }
         }
         val refusal = answer.exceptionOrNull()?.let(::ProjectRefusal)
@@ -339,18 +345,20 @@ class WorkspaceMembersRepository @Inject constructor(
             // The transfer that the list shows as done, also when its answer was lost and whatever became of a later try. None any more once the list says otherwise.
             val landed = (listOfNotNull(now.handedOver, now.notice?.change as? MemberChange.Transfer) + lost)
                 .firstOrNull { transfer -> answer.people.any { it.userId == transfer.userId && it.role == WorkspaceRole.OWNER } }
-            val notice = now.notice?.takeUnless { isMet(it, answer.people, hasOwner = landed != null) }
+            val notice = now.notice?.takeUnless { isMet(it, answer, hasOwner = landed != null) }
             now.copy(people = answer.people, viewerRole = answer.viewerRole, failure = null, notice = notice, handedOver = landed.takeIf { answer.viewerRole == WorkspaceRole.ADMIN })
         }
     }
 
     /** The list shows what was asked for: there is nothing to say of how it came to be. [hasOwner]: one of the transfers that were asked for was done. */
-    private fun isMet(notice: MemberNotice, people: List<WorkspaceMember>, hasOwner: Boolean): Boolean {
-        val person = people.firstOrNull { it.userId == notice.change.userId }
+    private fun isMet(notice: MemberNotice, answer: Answer, hasOwner: Boolean): Boolean {
+        val person = answer.people.firstOrNull { it.userId == notice.change.userId }
         return when (val change = notice.change) {
             is MemberChange.SetRole -> person?.role == change.role
             // That they are out is the word itself when they had left before.
-            is MemberChange.Remove -> person == null && notice.problem != MemberProblem.LEFT
+            is MemberChange.Remove -> person == null && notice.problem != MemberProblem.LEFT &&
+                // Somebody blocked is also missing for a reader who has lost the right meanwhile.
+                (change.blockedAs == null || seesBlocked(answer.viewerRole, change.blockedAs))
             is MemberChange.Transfer -> hasOwner
         }
     }
@@ -373,16 +381,16 @@ class WorkspaceMembersRepository @Inject constructor(
     // Changing
 
     fun setRole(place: Place, userId: String, role: WorkspaceRole): Unit = change(place, userId) { viewer, person ->
-        MemberChange.SetRole(person.userId, person.name, role).takeIf { canChangeRole(viewer, person.role, role) }
+        MemberChange.SetRole(person.userId, person.name, role).takeIf { canChangeRole(viewer, person.role, person.isBlocked, role) }
     }
 
     fun remove(place: Place, userId: String): Unit = change(place, userId) { viewer, person ->
-        MemberChange.Remove(person.userId, person.name).takeIf { canRemove(viewer, person.role) }
+        MemberChange.Remove(person.userId, person.name, blockedAs = person.role.takeIf { person.isBlocked }).takeIf { canRemove(viewer, person.role) }
     }
 
     /** Hands the workspace over. Safe to repeat after a lost answer: the server does nothing when it is done already, and says so. */
     fun transfer(place: Place, userId: String): Unit = change(place, userId) { viewer, person ->
-        MemberChange.Transfer(person.userId, person.name).takeIf { canTransfer(viewer, person.role) }
+        MemberChange.Transfer(person.userId, person.name).takeIf { canTransfer(viewer, person.role, person.isBlocked) }
     }
 
     /** The dialog of a transfer opens or closes. What is with the server already goes on, and its answer is told in the list. */

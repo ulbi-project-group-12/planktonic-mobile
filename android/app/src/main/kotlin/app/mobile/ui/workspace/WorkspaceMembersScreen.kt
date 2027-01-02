@@ -53,6 +53,7 @@ import app.mobile.chats.OpenResult
 import app.mobile.ui.BodyWithNotices
 import app.mobile.ui.ScrollingNotices
 import app.mobile.ui.chats.ConfirmDialog
+import app.mobile.ui.chats.RoleOfBlocked
 import app.mobile.ui.chats.WithOnlineDot
 import app.mobile.ui.chats.WorkspaceGone
 import app.mobile.ui.profile.ErrorText
@@ -70,6 +71,7 @@ import app.mobile.workspace.WorkspaceMembersState
 import app.mobile.workspace.WorkspaceRole
 import app.mobile.workspace.actionsFor
 import app.mobile.workspace.inOrder
+import app.mobile.workspace.shownTo
 
 class WorkspaceMembersActions(
     val onRefresh: () -> Unit = {},
@@ -123,7 +125,7 @@ fun WorkspaceMembersRoute(viewModel: WorkspaceMembersViewModel, onBack: (() -> U
 @Composable
 fun WorkspaceMembersScreen(state: WorkspaceMembersState, viewerId: String?, conversation: MemberConversation?, actions: WorkspaceMembersActions, onBack: (() -> Unit)?) {
     val locale = LocalConfiguration.current.locales[0]
-    val people = remember(state.people, locale) { state.people?.inOrder(locale) }
+    val people = remember(state.people, state.viewerRole, locale) { state.people?.shownTo(state.viewerRole)?.inOrder(locale) }
     val list = remember { FocusRequester() }
 
     /** Whose removal is being asked about, and whose was agreed to last. */
@@ -214,7 +216,7 @@ fun WorkspaceMembersScreen(state: WorkspaceMembersState, viewerId: String?, conv
     if (person != null) {
         ConfirmDialog(
             stringResource(R.string.members_remove_title),
-            stringResource(R.string.members_remove_body, person.name),
+            stringResource(if (person.isBlocked) R.string.members_remove_body_blocked else R.string.members_remove_body, person.name),
             R.string.members_remove,
             onConfirm = {
                 agreed = person.userId
@@ -290,7 +292,10 @@ private fun PersonRow(person: WorkspaceMember, actions: List<MemberAction>, canC
     ListItem(
         // In full: two people can have the same beginning of their names.
         headlineContent = { Text(person.name) },
-        supportingContent = person.role?.let { { Text(stringResource(nameOf(it))) } },
+        supportingContent = when {
+            person.isBlocked -> ({ RoleOfBlocked(person.role?.let { stringResource(nameOf(it)) }) })
+            else -> person.role?.let { { Text(stringResource(nameOf(it))) } }
+        },
         leadingContent = { WithOnlineDot({ it.isOnline(person.userId) }) { Icon(painterResource(R.drawable.ic_nav_profile), contentDescription = null) } },
         trailingContent = if (actions.isEmpty()) null else ({ ActionsMenu(person, actions, canChange, canMessage, onAction) }),
     )

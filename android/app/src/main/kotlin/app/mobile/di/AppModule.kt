@@ -69,15 +69,19 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.IntoSet
+import java.lang.reflect.Type
 import javax.inject.Qualifier
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.serializer
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import retrofit2.Converter
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import kotlin.random.Random
@@ -124,6 +128,15 @@ annotation class OAuthRedirectScheme
  * is written also when it holds null (UL-879).
  */
 val apiJson = Json(Serializer.kotlinxSerializationJson) { explicitNulls = false }
+
+/** An enum in a path or a query goes out by its name in the API, as in a body. Retrofit would send the name of the Kotlin constant, which the server refuses (UL-1109). */
+private object EnumParameters : Converter.Factory() {
+    override fun stringConverter(type: Type, annotations: Array<out Annotation>, retrofit: Retrofit): Converter<*, String>? {
+        if ((type as? Class<*>)?.isEnum != true) return null
+        val serializer = serializer(type)
+        return Converter<Any, String> { apiJson.encodeToJsonElement(serializer, it).jsonPrimitive.content }
+    }
+}
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -231,6 +244,7 @@ object AppModule {
             // error), but Retrofit still needs a well-formed base URL to be built.
             .baseUrl(((configuration as? AppConfiguration.Ready)?.apiBaseUrl ?: "http://localhost") + "/")
             .callFactory(calls)
+            .addConverterFactory(EnumParameters)
             .addConverterFactory(apiJson.asConverterFactory("application/json".toMediaType()))
             .build()
 

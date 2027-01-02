@@ -75,6 +75,20 @@ class WorkspaceMembersViewModelTest {
         assertTrue(world.conversations.isListed("team", conversation))
     }
 
+    /** UL-1109: neither from a row that has the mark, nor from one that the list has marked since. */
+    @Test
+    fun nobodyWritesToSomebodyBlocked() = screen { world, model ->
+        model.message(world.team, bob.copy(isBlocked = true))
+        runCurrent()
+        world.blocked += "Bob"
+        model.refresh(world.team)
+        runCurrent()
+        model.message(world.team, bob)
+        runCurrent()
+        assertEquals(0, world.count("direct"))
+        assertNull(model.conversation.value)
+    }
+
     @Test
     fun aNewerWishWins() = screen { world, model ->
         world.held += "direct"

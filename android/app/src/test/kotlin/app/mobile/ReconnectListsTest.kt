@@ -88,7 +88,7 @@ fun reconnectWorld(test: suspend MyWorkWorld.(ReconnectWorld) -> Unit) = notific
     val lists = ReconnectWorld(this, screens)
     val watching = scope.launch { screens.chats.list.collect {} }
     try {
-        lists.members.start("team", "${idOf("general")}")
+        lists.members.start("team", "${idOf("general")}", isPrivate = false)
         tasks.readList("team", "WEB")
         appear()
         later(10_000)

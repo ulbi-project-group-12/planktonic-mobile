@@ -103,7 +103,7 @@ private fun ProjectChannelInfo(
     viewModel: ChannelMembersViewModel = viewModel(key = "members:${state.channelId}"),
 ) {
     val members by viewModel.state.collectAsStateWithLifecycle()
-    MembersVisit(viewModel, slug, state.channelId)
+    MembersVisit(viewModel, slug, state.channelId, state.isPrivate)
     val actions = remember(viewModel) {
         MembersActions(
             onRetry = { viewModel.load() },
@@ -118,14 +118,14 @@ private fun ProjectChannelInfo(
 
 /** Tells [viewModel] when its screen is in front, and when it is left for good. */
 @Composable
-internal fun MembersVisit(viewModel: ChannelMembersViewModel, slug: String, channelId: String) {
+internal fun MembersVisit(viewModel: ChannelMembersViewModel, slug: String, channelId: String, isPrivate: Boolean) {
     val activity = LocalActivity.current
     DisposableEffect(viewModel) {
         // The composition also goes with an activity that is made anew, after a rotation.
         onDispose { if (activity?.isChangingConfigurations != true) viewModel.leave() }
     }
-    LifecycleStartEffect(viewModel, slug, channelId) {
-        viewModel.start(slug, channelId)
+    LifecycleStartEffect(viewModel, slug, channelId, isPrivate) {
+        viewModel.start(slug, channelId, isPrivate)
         onStopOrDispose { viewModel.stop() }
     }
 }
@@ -163,7 +163,7 @@ fun ChannelInfoScreen(
     // Here and not in the form, which is a window of its own.
     var inviteDraft by rememberSaveable(stateSaver = InviteDraft.Saver) { mutableStateOf(InviteDraft()) }
     LaunchedEffect(members?.created?.id) { if (members?.created != null) inviteDraft = InviteDraft() }
-    // The id and the name, which stays in the question when the row goes.
+    // The id and the name, which stays in the question when the row goes; of a person also whether their account is blocked.
     var revoking by rememberSaveable { mutableStateOf<List<String>?>(null) }
     var removing by rememberSaveable { mutableStateOf<List<String>?>(null) }
     val isGroup = members == null
@@ -210,7 +210,7 @@ fun ChannelInfoScreen(
                     },
                     onRetry = onRetry,
                     onRevoke = { revoking = listOf(it.id, it.name) },
-                    onRemove = { removing = listOf(it.userId, it.name) },
+                    onRemove = { removing = listOf(it.userId, it.name, "${it.isBlocked}") },
                 )
             }
             // A public channel is not left: everybody in the project is in it.
@@ -266,10 +266,12 @@ fun ChannelInfoScreen(
             onDismiss = { revoking = null },
         )
     }
-    removing?.takeUnless { state.isRefused }?.let { (id, name) ->
+    removing?.takeUnless { state.isRefused }?.let { asked ->
+        val (id, name) = asked
+        val isBlocked = members?.roster?.people?.firstOrNull { it.userId == id }?.isBlocked ?: (asked.getOrNull(2) == "true")
         ConfirmDialog(
             title = stringResource(R.string.channel_remove_question, name),
-            text = stringResource(R.string.channel_remove_description),
+            text = stringResource(if (isBlocked) R.string.channel_remove_description_blocked else R.string.channel_remove_description),
             confirm = R.string.channel_remove,
             onConfirm = { actions.onRemove(id) },
             onDismiss = { removing = null },

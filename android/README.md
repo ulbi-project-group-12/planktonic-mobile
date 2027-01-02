@@ -348,7 +348,7 @@ Versions without a path in their filter leave its links to the browser.
   - `projects/NewProjects.kt` creates. The route has no idempotency key, but a key is one in the workspace: after a lost answer the project of that key is asked for, and named if it has the name that was sent and was not in
     the list before. Another key is not sent before that is known. The offer goes when the project or its workspace is refused; an answer asked before a refusal says nothing, in all of `projects/`. A request that the server takes up only after that check can still make a project: nothing tells that one, but the list shows it.
 - **Members of a workspace** (UL-627): "Members" in the menu of the workspaces opens the list, in the chats tab like the screens of projects (`ui/workspace/WorkspaceMembersScreen.kt`). The dots are those of `PresenceRepository`;
-  where presence is not known there are none. People whose account is blocked are not asked for.
+  where presence is not known there are none. People whose account is blocked: see "Blocked people in the member lists", below.
   - `workspace/WorkspaceMemberRights.kt` copies the rights of the api's `access.service.ts`: the owner changes roles between admin and member, removes anybody else and hands the workspace over to them, an admin removes members. A role that the app does not know gives nothing.
     What the menu of a person offers is a list of `MemberAction`.
   - `workspace/WorkspaceMembersRepository.kt` shows nothing before the server said it. Rows and the reader's role come from one read, asked for after the last connect, refusal and answer to a change. A change goes out once; a 403, a 409,
@@ -1100,6 +1100,13 @@ signing certificate>` for each signing key, and the site's `assetlinks.json` (UL
   - "Saved" and "Do not disturb is on/off" are snackbars, so they are seen on a small screen and no button moves.
     "Changed elsewhere" stands above Save, in room kept for it.
   - The settings are only stored and shown: pushes follow them once the server does (UL-724).
+- **Blocked people in the member lists** (UL-1109): the members of a workspace and of a private channel are asked for with `includeBlocked=true`, whatever the reader's role: the server adds the people whose account is blocked only for somebody who may
+  remove them, and nobody is told otherwise. Nothing else sends it (the names of the authors, mentions, assignees, "New message", a public channel), and the two lists keep their answers in memory, apart from the stored names.
+  - Such a row has the mark "Blocked" and only "Remove", whose question says that the person can come back only after an unblock. No role, no message and no workspace goes to them (`WorkspaceMemberRights.kt`). A blocked owner of the workspace has the mark and
+    no button; in a channel `canRemove` decides, as for everybody.
+  - When the reader's right is lost, or not known, the blocked rows go at once, before the next read. After a lost answer to a removal a list for a lesser right settles nothing: it would not name the person either way.
+  - No event tells of a block: the lists are read when their screen opens, after a connect and, in the workspace, on a pull. The members of a project have no screen yet; it is to follow the same rules.
+  - Enums in a path or a query go out by their API name (`EnumParameters` in `di/AppModule.kt`): Retrofit alone sends the name of the Kotlin constant, and the server answers 400.
 
 ## Build
 

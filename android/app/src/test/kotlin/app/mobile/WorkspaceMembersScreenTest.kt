@@ -233,6 +233,76 @@ class WorkspaceMembersScreenTest {
         }
     }
 
+    // Blocked people (UL-1109)
+
+    private val eve = WorkspaceMember("eve", "Eve", WorkspaceRole.MEMBER, isBlocked = true)
+
+    @Test
+    fun somebodyBlockedHasAMarkAndCanOnlyBeRemoved() {
+        state = read.copy(people = read.people!! + eve)
+        show()
+        // One stop of TalkBack, with the name.
+        node("Eve").assertIsDisplayed().assert(hasText("Member")).assert(hasText("Blocked"))
+        for (name in listOf("Me", "Ann", "Bob", "Gus")) node(name).assert(!hasText("Blocked"))
+        menuOf("Eve").performClick()
+        for (item in listOf("Message", "Role: Admin", "Role: Member", "Transfer the workspace…")) node(item).assertDoesNotExist()
+        node("Remove").performClick()
+        node("Eve will lose access to the workspace, its projects and channels, and their tasks will have no assignee. They can come back by a new invitation only after their account is unblocked.").assertIsDisplayed()
+        inDialog("Remove").performClick()
+        assertEquals(listOf("remove eve"), done)
+    }
+
+    @Test
+    fun aBlockedOwnerHasTheMarkAndNoButton() {
+        state = WorkspaceMembersState(listOf(me.copy(role = WorkspaceRole.ADMIN), ann.copy(role = WorkspaceRole.OWNER, isBlocked = true)), WorkspaceRole.ADMIN)
+        show()
+        node("Ann").assertIsDisplayed().assert(hasText("Owner")).assert(hasText("Blocked"))
+        menuOf("Ann").assertDoesNotExist()
+    }
+
+    /** The rows are of an earlier right until they are read again. */
+    @Test
+    fun whoMayNotRemoveDoesNotSeeTheBlocked() {
+        state = read.copy(people = read.people!! + eve)
+        show()
+        menuOf("Eve").performClick()
+        node("Remove").performClick()
+        for (viewer in listOf(WorkspaceRole.MEMBER, null)) {
+            compose.runOnIdle { state = state.copy(viewerRole = viewer) }
+            node("Eve").assertDoesNotExist()
+            node("Blocked").assertDoesNotExist()
+            node("Remove from the workspace?").assertDoesNotExist()
+            node("Bob").assertIsDisplayed()
+        }
+    }
+
+    /** Blocked while the menu or the dialog is open: what is over cannot be pressed. */
+    @Test
+    fun somebodyBlockedMeanwhileGetsNothing() {
+        val now = read.copy(people = listOf(me, ann, bob.copy(isBlocked = true)))
+        show()
+        menuOf("Bob").performClick()
+        compose.runOnIdle { state = now }
+        for (item in listOf("Message", "Role: Admin", "Transfer the workspace…")) node(item).assertIsNotEnabled()
+        node("Remove").assertIsEnabled().performClick()
+        inDialog("Cancel").performClick()
+        compose.runOnIdle { state = read }
+        askAboutTransfer()
+        compose.runOnIdle { state = now }
+        node(transferTitle).assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "ru-w411dp-h891dp")
+    fun theBlockedInRussian() {
+        state = read.copy(people = read.people!! + eve)
+        show()
+        node("Eve").assert(hasText("Участник")).assert(hasText("Заблокирован"))
+        menuOf("Eve", "Действия").performClick()
+        node("Убрать").performClick()
+        node("Eve потеряет доступ к пространству, его проектам и каналам, а задачи этого человека останутся без исполнителя. Вернуться можно будет по новому приглашению и только после разблокировки аккаунта.").assertIsDisplayed()
+    }
+
     private val toBob = MemberChange.Transfer("bob", "Bob")
     private val transferTitle = "Transfer the workspace"
 

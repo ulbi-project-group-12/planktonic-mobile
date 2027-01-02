@@ -14,8 +14,8 @@ enum class WorkspaceRole {
     }
 }
 
-/** Somebody in the workspace. [userId] is in lower case; [role] is null when this app does not know it. */
-data class WorkspaceMember(val userId: String, val name: String, val role: WorkspaceRole?)
+/** Somebody in the workspace. [userId] is in lower case; [role] is null when this app does not know it. [isBlocked]: their account is, and they can only be removed. */
+data class WorkspaceMember(val userId: String, val name: String, val role: WorkspaceRole?, val isBlocked: Boolean = false)
 
 /** What the menu of a person offers, in its order. */
 sealed interface MemberAction {
@@ -29,30 +29,39 @@ sealed interface MemberAction {
     data object Remove : MemberAction
 }
 
-/** As `changeMemberRole` of the server decides (`access.service.ts`): only the owner, and only between admin and member. */
-fun canChangeRole(viewer: WorkspaceRole?, target: WorkspaceRole?, to: WorkspaceRole): Boolean =
-    viewer == WorkspaceRole.OWNER &&
+/** As `changeMemberRole` of the server decides (`access.service.ts`): only the owner, and only between admin and member. Nobody whose account is blocked. */
+fun canChangeRole(viewer: WorkspaceRole?, target: WorkspaceRole?, isBlocked: Boolean, to: WorkspaceRole): Boolean =
+    viewer == WorkspaceRole.OWNER && !isBlocked &&
         ((target == WorkspaceRole.ADMIN && to == WorkspaceRole.MEMBER) || (target == WorkspaceRole.MEMBER && to == WorkspaceRole.ADMIN))
 
-/** As `removeMember` of the server decides: the owner removes anybody else, an admin removes members. */
+/** As `removeMember` of the server decides: the owner removes anybody else, an admin removes members. A blocked account changes nothing. */
 fun canRemove(viewer: WorkspaceRole?, target: WorkspaceRole?): Boolean = when (viewer) {
     WorkspaceRole.OWNER -> target == WorkspaceRole.ADMIN || target == WorkspaceRole.MEMBER
     WorkspaceRole.ADMIN -> target == WorkspaceRole.MEMBER
     WorkspaceRole.MEMBER, null -> false
 }
 
-/** As `workspace.ownership.transfer` of the server decides: only the owner, and only to an admin or a member. */
-fun canTransfer(viewer: WorkspaceRole?, target: WorkspaceRole?): Boolean =
-    viewer == WorkspaceRole.OWNER && (target == WorkspaceRole.ADMIN || target == WorkspaceRole.MEMBER)
+/** As `workspace.ownership.transfer` of the server decides: only the owner, and only to an admin or a member whose account is not blocked. */
+fun canTransfer(viewer: WorkspaceRole?, target: WorkspaceRole?, isBlocked: Boolean): Boolean =
+    viewer == WorkspaceRole.OWNER && !isBlocked && (target == WorkspaceRole.ADMIN || target == WorkspaceRole.MEMBER)
+
+/**
+ * Whether the server names somebody with a blocked account to [viewer] (`removableRoles` there, UL-1106): those they may remove, and the owner to
+ * whoever may remove anybody. From anybody else it keeps that the account is blocked, and so does the screen with rows of an earlier right.
+ */
+fun seesBlocked(viewer: WorkspaceRole?, target: WorkspaceRole?): Boolean = canRemove(viewer, if (target == WorkspaceRole.OWNER) WorkspaceRole.MEMBER else target)
+
+/** The people that [viewer] may see. */
+fun List<WorkspaceMember>.shownTo(viewer: WorkspaceRole?): List<WorkspaceMember> = filter { !it.isBlocked || seesBlocked(viewer, it.role) }
 
 /** What [viewer], whose own id is [viewerId], may do with [target]. Nothing with themself, and nothing while nobody knows who they are. */
 fun actionsFor(viewerId: String?, viewer: WorkspaceRole?, target: WorkspaceMember): List<MemberAction> {
     if (viewerId == null || viewerId.equals(target.userId, ignoreCase = true)) return emptyList()
     return buildList {
-        add(MemberAction.Message)
+        if (!target.isBlocked) add(MemberAction.Message)
         val roles = listOf(WorkspaceRole.ADMIN, WorkspaceRole.MEMBER)
-        if (roles.any { canChangeRole(viewer, target.role, it) }) roles.forEach { add(MemberAction.SetRole(it, isCurrent = it == target.role)) }
-        if (canTransfer(viewer, target.role)) add(MemberAction.Transfer)
+        if (roles.any { canChangeRole(viewer, target.role, target.isBlocked, it) }) roles.forEach { add(MemberAction.SetRole(it, isCurrent = it == target.role)) }
+        if (canTransfer(viewer, target.role, target.isBlocked)) add(MemberAction.Transfer)
         if (canRemove(viewer, target.role)) add(MemberAction.Remove)
     }
 }

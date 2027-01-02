@@ -35,7 +35,7 @@ sealed interface MemberTarget {
 
     data class Revoke(val inviteId: String) : MemberTarget
 
-    data class Remove(val userId: String) : MemberTarget
+    data class Remove(val userId: String, val isBlocked: Boolean = false) : MemberTarget
 }
 
 /** Why the last change did not come out as asked. */
@@ -89,6 +89,7 @@ class ChannelMembersViewModel @Inject constructor(
     val state: StateFlow<ChannelMembersState> = mutableState.asStateFlow()
 
     private var slug = ""
+    private var isPrivate = false
     private val shownId = MutableStateFlow("")
     private var channelId by shownId::value
     private var readJob: Job? = null
@@ -163,8 +164,9 @@ class ChannelMembersViewModel @Inject constructor(
     }
 
     /** The screen of [channelId] is shown. */
-    fun start(slug: String, channelId: String) {
+    fun start(slug: String, channelId: String, isPrivate: Boolean) {
         this.slug = slug
+        this.isPrivate = isPrivate
         this.channelId = channelId
         val visit = channelId to visits
         if (renewed != visit) members.renew(channelId)
@@ -221,7 +223,7 @@ class ChannelMembersViewModel @Inject constructor(
 
     fun revoke(inviteId: String) = change(MemberTarget.Revoke(inviteId)) { members.revoke(slug, channelId, inviteId) }
 
-    fun remove(userId: String) = change(MemberTarget.Remove(userId)) { members.remove(slug, channelId, userId) }
+    fun remove(userId: String) = change(MemberTarget.Remove(userId, isBlocked = mutableState.value.roster?.people?.any { it.userId == userId && it.isBlocked } == true)) { members.remove(slug, channelId, userId) }
 
     /** The invite form is closed or used again: what it said is over. */
     fun forgetInvite() {
@@ -313,7 +315,12 @@ class ChannelMembersViewModel @Inject constructor(
                 read.invitations.none { it.id == target.inviteId } -> null
                 else -> MembersNotice.REVOKE_FAILED
             }
-            is MemberTarget.Remove -> if (isIn(target.userId)) MembersNotice.REMOVE_FAILED else null
+            is MemberTarget.Remove -> when {
+                isIn(target.userId) -> MembersNotice.REMOVE_FAILED
+                // Somebody blocked is also missing for a reader who has lost the right meanwhile.
+                target.isBlocked && !read.roster.hasBlocked -> target.unclear
+                else -> null
+            }
         }
     }
 
@@ -342,7 +349,7 @@ class ChannelMembersViewModel @Inject constructor(
     private suspend fun ask(isAsked: Boolean): MembersRead {
         val refusal = closedChannels.lastRefusal(channelId)
         val connect = conversations.connects.value.count
-        val read = members.read(slug, channelId)
+        val read = members.read(slug, channelId, isPrivate)
         if (channelId in closedChannels) return read
         rest?.cancel()
         val waitMs = (read as? MembersRead.Failed)?.waitMs ?: (read as? MembersRead.Loaded)?.waitMs

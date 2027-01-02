@@ -1,6 +1,7 @@
 package app.mobile
 
 import app.mobile.api.apis.ChannelsApi
+import app.mobile.api.apis.WorkspaceApi.IncludeBlockedWorkspaceListMembers
 import app.mobile.api.apis.WorkspaceOwnershipApi
 import app.mobile.api.models.AdminTransferWorkspace200Response
 import app.mobile.api.models.ChannelOpenDirectMessage200Response
@@ -49,6 +50,17 @@ class MembersWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedI
     /** What the workspace says of the reader, when that is of another moment than [roles]. */
     var ownRole: String? = null
     val asked = mutableListOf<Asked>()
+
+    /** Whose accounts are blocked, and what the requests for people said of them. */
+    val blocked = mutableSetOf<String>()
+    val blockedAsked = mutableListOf<IncludeBlockedWorkspaceListMembers?>()
+
+    /** `removableRoles` of workspace.service.ts. */
+    private fun namesBlocked(role: String) = when (roles["Me"]) {
+        "OWNER" -> true
+        "ADMIN" -> role != "ADMIN"
+        else -> false
+    }
 
     /** The names of the requests that have their token and no connection yet, until the gate opens: then the app is asked for the last time. */
     val unconnected = mutableMapOf<String, CompletableDeferred<Unit>>()
@@ -106,14 +118,19 @@ class MembersWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedI
             request("remove", slug) {
                 val name = nameOf(id)
                 val mayRemove = roles[name] == "MEMBER" && roles["Me"] in setOf("OWNER", "ADMIN") || roles[name] == "ADMIN" && roles["Me"] == "OWNER"
+                if (!mayRemove && name in blocked) throw refusal(404, "workspace.member_not_found")
                 if (!mayRemove) throw refusal(403, "workspace.member_remove_forbidden")
                 roles -= name
             }
         }
     }
     private val workspaceApi = object : app.mobile.api.apis.WorkspaceApi by api {
-        override suspend fun workspaceListMembers(slug: String, includeBlocked: app.mobile.api.apis.WorkspaceApi.IncludeBlockedWorkspaceListMembers?) =
-            request("people", slug) { roles.map { (name, role) -> WorkspaceListMembers200ResponseInner(name = name, role = role, userId = idOf("user:$name")) } }
+        override suspend fun workspaceListMembers(slug: String, includeBlocked: IncludeBlockedWorkspaceListMembers?) =
+            request("people", slug) {
+                blockedAsked += includeBlocked
+                roles.filter { (name, role) -> name !in blocked || includeBlocked == IncludeBlockedWorkspaceListMembers.TRUE && namesBlocked(role) }
+                    .map { (name, role) -> WorkspaceListMembers200ResponseInner(name = name, role = role, userId = idOf("user:$name"), blocked = true.takeIf { name in blocked }) }
+            }
 
         override suspend fun projectList(slug: String) = request("chats", slug) { emptyList<app.mobile.api.models.ProjectList200ResponseInner>() }
     }
@@ -144,7 +161,7 @@ class MembersWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedI
     private val projects = ProjectRepository()
     private val tasksApi = FakeTasksApi()
     val tasks = TaskRepository(SessionApi(tasksApi), SessionApi(tasksApi), tokens.signIns, scope)
-    private val messages = MessageRepository(FakeMessageDao(), SessionApi(FakeMessagesApi()), SessionApi(workspaceApi), users, FakeSendScheduler(), { 0L }, tokens.signIns, DepartedChats(), plaques = tasks.plaques, tasks = tasks)
+    val messages = MessageRepository(FakeMessageDao(), SessionApi(FakeMessagesApi()), SessionApi(workspaceApi), users, FakeSendScheduler(), { 0L }, tokens.signIns, DepartedChats(), plaques = tasks.plaques, tasks = tasks)
     val closed = messages.closedChannels
     val conversations = ConversationRepository(
         FakeConversationDao(), SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns,
