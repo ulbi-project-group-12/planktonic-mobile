@@ -831,6 +831,27 @@ names and ends every session of the account.
   letter that went out, or may have, shows when the recovery is opened again.
 - The cancel link opens in the browser: the api does not list its path for the app.
 
+### Two-factor authentication in the profile
+
+Profile › Security (UL-716) shows whether two-factor authentication is on, turns it on and off and makes new
+recovery codes. "Confirm it's you" (UL-589) is a part of its own, `Reauthentication`.
+
+- `SessionStore` makes one `TwoFactorSettings` per sign-in and retires it when "Sign out" is pressed, when the
+  server ends the session and for another account: everything in it goes, and a late answer changes nothing.
+- `Reauthentication.confirmed { … }` runs an action; on 403 `auth.reauth_required` it asks for the password (or for
+  a mailed code, on an account without one) and repeats the action **once**, only under the same sign-in and while
+  the person is still there (`wanted`). A second refusal is a failure. An owner makes one with the client of its
+  sign-in, shows it with `.reauthenticationSheet(…)`, and calls `cancel` and `retire`. The server's waits and a
+  letter that is still good (10 minutes) outlive the sheet.
+- Every change is sent once. After a lost answer to the first code or to "Disable" the status is read; without one the
+  app says that it is not clear. After a lost answer to "New recovery codes" no read can tell, so the screen says
+  that the old ones may be dead, and only the person asks again.
+- The key, the QR code and the recovery codes are in memory only. They go with the sheet and the sign-in. Codes that
+  were not saved stay until they are closed if the screen goes by itself (another layout or section). Every sheet is
+  covered while the app is not in front, and the secrets also while the screen is recorded or mirrored; a screenshot
+  cannot be stopped. Only "Copy" writes to the pasteboard, for two minutes and for this device.
+- Several windows of an iPad show the same setup; it goes with the last of them (`TwoFactorVisit`).
+
 ## Theme and language
 
 The theme follows the system unless the user picks Light or Dark in Settings. The brand colour is the
