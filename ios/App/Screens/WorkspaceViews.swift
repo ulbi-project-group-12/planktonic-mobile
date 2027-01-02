@@ -186,6 +186,22 @@ struct InviteSheet: View {
     }
 }
 
+extension View {
+    /// VoiceOver hears once why rows are gone. Nil: they are there, or on their way.
+    func announcing(whyGone words: String?) -> some View {
+        onChange(of: words) { _, words in
+            if let words { AccessibilityNotification.Announcement(words).post() }
+        }
+    }
+
+    /// The same of the chats and projects.
+    func announcing(hiddenListsOf directory: ChannelDirectory, isShown: Bool = true) -> some View {
+        announcing(
+            whyGone: isShown && directory.listsAreHidden
+                ? directory.loadFailure.map { String(localized: WorkspaceFailureText.message(of: $0)) } : nil)
+    }
+}
+
 /// In place of chats or projects that no lists have confirmed since a connect (`ChannelDirectory.listsAreHidden`).
 struct HiddenLists: View {
     let directory: ChannelDirectory
@@ -207,16 +223,15 @@ struct WorkspaceFailureText: View {
     let failure: WorkspaceFailure?
 
     var body: some View {
-        if let message {
-            Text(message)
+        if let failure {
+            Text(Self.message(of: failure))
                 .font(.callout)
                 .foregroundStyle(.red)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private var message: LocalizedStringKey? {
-        guard let failure else { return nil }
+    static func message(of failure: WorkspaceFailure) -> LocalizedStringResource {
         switch failure {
         case .slugTaken: return "This address is taken. Choose another one."
         case .invalid(let code):

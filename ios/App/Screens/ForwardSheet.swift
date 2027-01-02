@@ -42,6 +42,8 @@ struct ForwardSheet: View {
         .onChange(of: model.hidden) { _, hidden in
             if let hidden { announce(String(localized: text(of: hidden))) }
         }
+        .announcing(
+            whyGone: model.targetsFailure.map { String(localized: WorkspaceFailureText.message(of: $0)) })
         .onChange(of: model.copy != nil) { _, done in
             if done { announce(String(localized: "Message forwarded")) }
         }

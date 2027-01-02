@@ -49,6 +49,12 @@ struct ChannelAboutSheet: View {
         }
         .presentationDetents([.medium, .large])
         .task(id: model.changesElsewhere) { await model.load() }
+        .announcing(
+            whyGone: !model.isUnavailable && model.members == nil && model.loadFailed
+                ? String(localized: "Couldn\u{2019}t load channel members") : nil)
+        .announcing(
+            whyGone: model.candidates != nil && model.invitations == nil && model.invitationsFailed
+                ? String(localized: "Could not load invitations") : nil)
         .onChange(of: model.isOver, initial: true) { _, over in
             if over { dismiss() }
         }

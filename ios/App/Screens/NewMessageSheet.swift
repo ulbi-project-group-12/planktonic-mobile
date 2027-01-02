@@ -30,6 +30,9 @@ struct NewMessageSheet: View {
         .interactiveDismissDisabled(!model.canClose)
         // Also when the workspace is back after a refusal: the people have gone with it, and the ticks stay.
         .task(id: model.isRefused) { if !model.isRefused { await model.load() } }
+        .announcing(
+            whyGone: !model.isRefused && model.people == nil && model.loadFailure != nil
+                ? String(localized: "Could not load workspace members.") : nil)
         // However the sheet goes, its late answer opens nothing.
         .onDisappear { model.close() }
         .onChange(of: model.notices, initial: true) { before, notices in

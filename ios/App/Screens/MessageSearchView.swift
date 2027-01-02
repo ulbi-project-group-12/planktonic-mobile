@@ -414,6 +414,9 @@ private struct AuthorFilterPicker: View {
                 }
             }
         }
+        .announcing(
+            whyGone: search.membersFailed && search.members.isEmpty
+                ? String(localized: "Couldn’t load members.") : nil)
         .navigationTitle("Author")
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search members")
     }

@@ -37,6 +37,9 @@ struct SavedMessagesSheet: View {
             list = directory.savedMessages()
             await list?.load()
         }
+        .announcing(
+            whyGone: list?.items == nil && list?.loadFailure != nil
+                ? String(localized: "Couldn\u{2019}t load saved messages.") : nil)
         .modifier(SavedFailureAlert(failure: $removeFailure, failed: "Couldn't remove it from saved. Try again."))
     }
 

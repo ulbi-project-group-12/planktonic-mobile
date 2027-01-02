@@ -63,6 +63,7 @@ struct TasksRootView: View {
                         }
                 } else if directory.listsAreHidden {
                     HiddenLists(directory: directory)
+                        .announcing(hiddenListsOf: directory)
                         .padding()
                         .navigationTitle(AppSection.tasks.title)
                 } else {

@@ -461,6 +461,10 @@ private struct ChannelListColumn: View {
             SavedMessagesSheet(directory: directory, navigation: navigation, user: user).coversFeed(navigation)
         }
         .refreshable { await reload() }
+        // Not over a channel that covers the list.
+        .announcing(
+            hiddenListsOf: directory,
+            isShown: navigation.section == .chats && (!showsWorkspaceSwitcher || navigation.channelID == nil))
         .toolbar {
             if showsWorkspaceSwitcher {
                 ToolbarItem(placement: .topBarLeading) {
@@ -637,6 +641,7 @@ private struct ChannelSwitcherSheet: View {
                     }
                 }
             }
+            .announcing(hiddenListsOf: directory)
             .navigationTitle("Go to channel")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
