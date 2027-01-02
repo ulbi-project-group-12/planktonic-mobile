@@ -144,6 +144,8 @@ public final class SessionStore {
     public private(set) var linkedAccounts: LinkedAccounts?
     /// The signed-in account's "do not disturb" period and working hours (UL-674), with the same lifetime.
     public private(set) var quietTime: QuietTimeStore?
+    /// The signed-in account's two-factor settings (UL-716), with the same lifetime.
+    public private(set) var twoFactorSettings: TwoFactorSettings?
     /// The signed-in account's unsent messages (UL-809), with the same lifetime. Made together with the
     /// first `user` of a sign-in, so there is never a user without it.
     public private(set) var outbox: Outbox?
@@ -598,6 +600,10 @@ public final class SessionStore {
             quietTime?.retire()
             quietTime = QuietTimeStore(client: client, accountID: me.id, clock: clock)
         }
+        if twoFactorSettings?.accountID != me.id {
+            twoFactorSettings?.retire()
+            twoFactorSettings = TwoFactorSettings(client: client, accountID: me.id, devices: deviceSessions, clock: clock)
+        }
         if let locale = me.locale {
             // A language this version does not know stays as it is, here and on the server: the
             // user chose it in a newer app or on the web.
@@ -746,6 +752,8 @@ public final class SessionStore {
         // Before the request: its 401, or the end of the app, looks like a session the server ended.
         signingOut = true
         forgetUnsent()
+        // A key or recovery codes do not wait for the server's answer.
+        twoFactorSettings?.retire()
         if let refreshToken = tokens.tokens?.refreshToken {
             await endOnServer(refreshToken)
         }
@@ -761,6 +769,8 @@ public final class SessionStore {
         linkedAccounts = nil
         quietTime?.retire()
         quietTime = nil
+        twoFactorSettings?.retire()
+        twoFactorSettings = nil
         twoFactorRecovery = nil
         tokens.save(nil)
         endOutbox()
@@ -813,6 +823,8 @@ public final class SessionStore {
         linkedAccounts = nil
         quietTime?.retire()
         quietTime = nil
+        twoFactorSettings?.retire()
+        twoFactorSettings = nil
         twoFactorRecovery = nil
         endOutbox()
         endAttachments()
@@ -840,6 +852,8 @@ public final class SessionStore {
         linkedAccounts = nil
         quietTime?.retire()
         quietTime = nil
+        twoFactorSettings?.retire()
+        twoFactorSettings = nil
         // Before the new pair: the app may have ended between the last sign-out and its wipe.
         endOutbox()
         endAttachments()
