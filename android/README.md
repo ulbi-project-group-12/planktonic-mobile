@@ -1102,6 +1102,7 @@ signing certificate>` for each signing key, and the site's `assetlinks.json` (UL
   - The settings are only stored and shown: pushes follow them once the server does (UL-724).
 - **Blocked people in the member lists** (UL-1109): the members of a workspace and of a private channel are asked for with `includeBlocked=true`, whatever the reader's role: the server adds the people whose account is blocked only for somebody who may
   remove them, and nobody is told otherwise. Nothing else sends it (the names of the authors, mentions, assignees, "New message", a public channel), and the two lists keep their answers in memory, apart from the stored names.
+  - Whoever takes people from `WorkspaceMembersRepository` gets them without the blocked (`state`, for the authors of a search); only the screen of the members asks for `stateWithBlocked`. It is one read: the server marks each blocked person, and the rest is its ordinary list.
   - Such a row has the mark "Blocked" and only "Remove", whose question says that the person can come back only after an unblock. No role, no message and no workspace goes to them (`WorkspaceMemberRights.kt`). A blocked owner of the workspace has the mark and
     no button; in a channel `canRemove` decides, as for everybody.
   - When the reader's right is lost, or not known, the blocked rows go at once, before the next read. After a lost answer to a removal a list for a lesser right settles nothing: it would not name the person either way.

@@ -33,9 +33,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -98,6 +101,8 @@ data class WorkspaceMembersState(
     val isResting: Boolean = false,
 ) {
     val canChange: Boolean get() = busy == null && !isResting
+
+    fun withoutBlocked() = copy(people = people?.filterNot { it.isBlocked })
 }
 
 /**
@@ -107,8 +112,8 @@ data class WorkspaceMembersState(
  * reader's role come from one read, and only from one that was asked for after the last connect, the last refusal and the last answer to a change: each of
  * them replaces the read that is out. What a change is refused with is followed by one read, whatever that one says.
  *
- * This list alone also has the people whose account is blocked (UL-1109), when the reader may remove them. It stays in here: the names of the authors, the
- * mentions, the assignees and "New message" read their own, without them.
+ * The one read also has the people whose account is blocked (UL-1109), when the reader may remove them. Only [stateWithBlocked] gives them out. The server
+ * marks each of them, and the rest is its ordinary list, so [state] leaves them out and needs no second request, refusal and rest to keep in step.
  *
  * A transfer of the workspace may be asked to confirm who the reader is ([reauthentication]). It goes on only while the reader is at it: closing its dialog
  * ([endTransfer]), leaving the screen or the workspace ([leaveTransfers]), a refusal of the workspace and a sign-out end it, and nothing more is sent.
@@ -209,7 +214,11 @@ class WorkspaceMembersRepository @Inject constructor(
 
     private fun keptOf(place: Place) = kept.getOrPut(place) { Kept(place) }.also(::checkWorkspace)
 
-    fun state(place: Place): StateFlow<WorkspaceMembersState> = synchronized(lock) { keptOf(place).state.asStateFlow() }
+    /** The people for anybody who offers or names them (the authors of a search): nobody whose account is blocked, as in the server's ordinary list. */
+    fun state(place: Place): Flow<WorkspaceMembersState> = stateWithBlocked(place).map { it.withoutBlocked() }.distinctUntilChanged()
+
+    /** With the people whose account is blocked, marked: for the screen of the members only, which can remove them. */
+    fun stateWithBlocked(place: Place): StateFlow<WorkspaceMembersState> = synchronized(lock) { keptOf(place).state.asStateFlow() }
 
     // The screen
 
@@ -314,7 +323,10 @@ class WorkspaceMembersRepository @Inject constructor(
         one.state.update { it.copy(isPulled = false) }
     }
 
-    private class Answer(val people: List<WorkspaceMember>, val viewerRole: WorkspaceRole?)
+    private inner class Answer(val people: List<WorkspaceMember>, val viewerRole: WorkspaceRole?) {
+        /** The reader among [people], with the role of that moment: [viewerRole] is another request's. */
+        val ownRow get() = people.firstOrNull { it.userId.equals(signIns.user.value, ignoreCase = true) }
+    }
 
     private suspend fun ask(one: Kept, job: Job) = signIns.boundOr(Unit, one.place.signIn) {
         val slug = one.place.slug
@@ -358,7 +370,7 @@ class WorkspaceMembersRepository @Inject constructor(
             // That they are out is the word itself when they had left before.
             is MemberChange.Remove -> person == null && notice.problem != MemberProblem.LEFT &&
                 // Somebody blocked is also missing for a reader who has lost the right meanwhile.
-                (change.blockedAs == null || seesBlocked(answer.viewerRole, change.blockedAs))
+                (change.blockedAs == null || seesBlocked(answer.ownRow?.role, change.blockedAs))
             is MemberChange.Transfer -> hasOwner
         }
     }

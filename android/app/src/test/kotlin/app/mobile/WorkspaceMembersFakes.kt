@@ -175,10 +175,10 @@ class MembersWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedI
 
     val team = Place(tokens.signIns.current!!, "team")
     val other = Place(tokens.signIns.current!!, "other")
-    val state get() = members.state(team).value
+    val state get() = members.stateWithBlocked(team).value
 
     /** "name ROLE" of each row, null without a list. */
-    fun rows(place: Place = team) = members.state(place).value.people?.map { "${it.name} ${it.role}" }
+    fun rows(place: Place = team) = members.stateWithBlocked(place).value.people?.map { "${it.name} ${it.role}" }
 
     /** What only the connect itself does, without its catch-up. */
     fun connect() {

@@ -30,6 +30,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -131,6 +132,21 @@ class BlockedMembersTest {
         assertEquals(setOf("Me", "cid"), world.messages.observeMemberNames("team").first().values.toSet())
     }
 
+    /** UL-679 takes the authors it offers from this repository, as anybody would who does not ask for the blocked by name. */
+    @Test
+    fun theAuthorsOfASearchHaveNobodyBlocked() = world { world ->
+        val seen = mutableListOf<WorkspaceMembersState>()
+        val watching = launch { world.members.state(world.team).collect { seen += it } }
+        runCurrent()
+        world.blocked += "cid"
+        world.members.refresh(world.team)
+        runCurrent()
+        world.signOut()
+        runCurrent()
+        watching.cancel()
+        assertEquals(listOf(listOf("Me", "cid"), listOf("Me"), null), seen.map { state -> state.people?.map { it.name } }.distinct())
+    }
+
     /** The mentions of a channel have a request of their own. */
     @Test
     fun theMentionsOfAChannelAskForNobodyBlocked() = runTest {
@@ -224,11 +240,14 @@ class BlockedMembersTest {
         world.fail("remove", IOException("reset"))
         world.members.remove(world.team, ann)
         world.roles["Me"] = "ADMIN"
+        // The other answer of the read is of the moment before.
+        world.ownRole = "OWNER"
         runCurrent()
         world.release("people")
         runCurrent()
         assertEquals(listOf("Me ADMIN", "Bob MEMBER", "cid MEMBER"), world.rows())
         assertEquals(MemberProblem.UNKNOWN, world.state.notice?.problem)
+        world.ownRole = null
         // With the right again the list is an answer.
         world.roles["Me"] = "OWNER"
         world.roles -= "Ann"

@@ -57,7 +57,7 @@ class WorkspaceMembersViewModel @Inject constructor(
     val place: StateFlow<Place?> = combine(signIns.changes, workspaces.current.map { it?.slug }.distinctUntilChanged()) { signIn, slug -> if (signIn == null || slug == null) null else Place(signIn, slug) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    val shown: StateFlow<ShownMembers> = place.flatMapLatest { at -> if (at == null) flowOf(ShownMembers()) else members.state(at).map { ShownMembers(at, it) } }
+    val shown: StateFlow<ShownMembers> = place.flatMapLatest { at -> if (at == null) flowOf(ShownMembers()) else members.stateWithBlocked(at).map { ShownMembers(at, it) } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, ShownMembers())
 
     /** The reader's own id, null while it is not known. */
