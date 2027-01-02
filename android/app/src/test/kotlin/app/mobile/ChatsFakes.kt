@@ -280,8 +280,12 @@ class FakeChannelsApi : ChannelsApi {
     var members: suspend (UUID) -> List<String> = { unused() }
     val membersRead = mutableListOf<Pair<String, UUID>>()
 
+    /** What each of [membersRead] said of people whose account is blocked. */
+    val blockedAsked = mutableListOf<ChannelsApi.IncludeBlockedChannelListMembers?>()
+
     override suspend fun channelListMembers(slug: String, channelId: UUID, includeBlocked: ChannelsApi.IncludeBlockedChannelListMembers?): ChannelListMembers200Response {
         membersRead += slug to channelId
+        blockedAsked += includeBlocked
         roster?.let { return it() }
         return ChannelListMembers200Response(
             canInvite = false, inviteCandidates = emptyList(),

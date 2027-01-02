@@ -1148,4 +1148,9 @@
     <string name="members_transfer_changed">Роль этого участника только что изменили. Проверьте её и попробуйте ещё раз.</string>
     <string name="members_transfer_unknown">Сервер не ответил: возможно, у пространства уже новый владелец. Проверьте подключение и попробуйте ещё раз: если пространство уже передано, ничего не изменится.</string>
     <string name="members_transfer_done">Новый владелец — %1$s. Вы теперь администратор.</string>
+
+    <!-- People with a blocked account in the member lists (UL-1109). -->
+    <string name="members_blocked">Заблокирован</string>
+    <string name="members_remove_body_blocked">%1$s потеряет доступ к пространству, его проектам и каналам, а задачи этого человека останутся без исполнителя. Вернуться можно будет по новому приглашению и только после разблокировки аккаунта.</string>
+    <string name="channel_remove_description_blocked">Участник потеряет доступ к закрытому каналу и его истории. Вернуться можно будет по новому приглашению и только после разблокировки аккаунта.</string>
 </resources>

@@ -57,7 +57,7 @@ class WorkspaceMembersViewModel @Inject constructor(
     val place: StateFlow<Place?> = combine(signIns.changes, workspaces.current.map { it?.slug }.distinctUntilChanged()) { signIn, slug -> if (signIn == null || slug == null) null else Place(signIn, slug) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    val shown: StateFlow<ShownMembers> = place.flatMapLatest { at -> if (at == null) flowOf(ShownMembers()) else members.state(at).map { ShownMembers(at, it) } }
+    val shown: StateFlow<ShownMembers> = place.flatMapLatest { at -> if (at == null) flowOf(ShownMembers()) else members.stateWithBlocked(at).map { ShownMembers(at, it) } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, ShownMembers())
 
     /** The reader's own id, null while it is not known. */
@@ -114,11 +114,13 @@ class WorkspaceMembersViewModel @Inject constructor(
         if (at != null && at == place.value) act(at)
     }
 
-    /** Opens the direct message with [person], as "New message" does. */
+    /** Opens the direct message with [person], as "New message" does. Not with somebody whose account is blocked. */
     fun message(at: Place?, person: WorkspaceMember) = on(at) { ask(it, person) }
 
     private fun ask(at: Place, person: WorkspaceMember) {
         if (conversationState.value == MemberConversation.Opening) return
+        // Also when the list has said so since the press.
+        if (person.isBlocked || shown.value.state.people.orEmpty().any { it.userId == person.userId && it.isBlocked }) return
         conversationState.value = MemberConversation.Opening
         val wish = openings.ask()
         opening = viewModelScope.launch {

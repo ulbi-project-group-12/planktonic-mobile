@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -152,7 +153,10 @@ private fun PersonRow(person: ChannelPerson, isBusy: Boolean, onRemove: () -> Un
     val label = stringResource(R.string.channel_remove_label, person.name)
     ListItem(
         headlineContent = { Text(person.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        supportingContent = { Text(stringResource(if (person.isAdmin) R.string.channel_role_admin else R.string.channel_role_member)) },
+        supportingContent = {
+            val role = stringResource(if (person.isAdmin) R.string.channel_role_admin else R.string.channel_role_member)
+            if (person.isBlocked) RoleOfBlocked(role) else Text(role)
+        },
         leadingContent = { WithOnlineDot({ it.isOnline(person.userId) }) { Icon(painterResource(R.drawable.ic_nav_profile), contentDescription = null) } },
         trailingContent = if (!person.canRemove) {
             null
@@ -164,6 +168,14 @@ private fun PersonRow(person: ChannelPerson, isBusy: Boolean, onRemove: () -> Un
             }
         },
     )
+}
+
+/** Under the name of somebody whose account is blocked, in the lists of members (UL-1109): their [role], if it is known, and the mark. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun RoleOfBlocked(role: String?) = FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    role?.let { Text(it) }
+    Text(stringResource(R.string.members_blocked), color = MaterialTheme.colorScheme.error)
 }
 
 @Composable

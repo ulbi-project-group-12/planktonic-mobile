@@ -56,7 +56,7 @@ class ChannelMembersVisitTest {
     )
 
     private fun show() {
-        compose.runOnUiThread { compose.activity.setContent { MembersVisit(viewModel, "team", idOf("secret").toString()) } }
+        compose.runOnUiThread { compose.activity.setContent { MembersVisit(viewModel, "team", idOf("secret").toString(), isPrivate = true) } }
         compose.waitForIdle()
     }
 

@@ -1,6 +1,7 @@
 package app.mobile.chats
 
 import app.mobile.api.apis.ChannelsApi
+import app.mobile.api.apis.ChannelsApi.IncludeBlockedChannelListMembers
 import app.mobile.api.models.ChannelCreateInviteRequest
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignInChangedException
@@ -14,13 +15,19 @@ import java.time.Instant
 import java.util.UUID
 import javax.inject.Inject
 
-/** Somebody in a project channel. [canRemove] is the server's word about the reader, never worked out from a role. */
-data class ChannelPerson(val userId: String, val name: String, val isAdmin: Boolean, val canRemove: Boolean)
+/** Somebody in a project channel. [canRemove] is the server's word about the reader, never worked out from a role. [isBlocked]: their account is. */
+data class ChannelPerson(val userId: String, val name: String, val isAdmin: Boolean, val canRemove: Boolean, val isBlocked: Boolean = false)
 
 /** Who is in a project channel, and whom the reader may invite. */
 data class Roster(val canInvite: Boolean, val candidates: List<Member>, val people: List<ChannelPerson>) {
-    /** The same people, without anything that only an admin of the channel may do. */
-    fun withoutRights() = Roster(canInvite = false, candidates = emptyList(), people = people.map { it.copy(canRemove = false) })
+    /**
+     * It has the people with a blocked account too, if there are any: the reader may remove members, as an admin of the channel. In an archived one they
+     * may not invite, and alone in it only their own row tells.
+     */
+    val hasBlocked: Boolean get() = canInvite || people.any { it.canRemove } || people.singleOrNull()?.isAdmin == true
+
+    /** The same people, without anything that only an admin of the channel may do or see. */
+    fun withoutRights() = Roster(canInvite = false, candidates = emptyList(), people = people.filterNot { it.isBlocked }.map { it.copy(canRemove = false) })
 }
 
 /** An invitation that waits for its answer, with the [link] to send. */
@@ -81,15 +88,18 @@ class ChannelMembers @Inject constructor(
 
     fun link(slug: String, channelId: String, inviteId: String): String = ChannelInviteLink(slug, channelId, inviteId).url(origin)
 
-    /** The invitations are asked for only when the roster allows it. */
-    suspend fun read(slug: String, channelId: String): MembersRead = signIns.boundOr(MembersRead.SignInEnded) {
+    /**
+     * The invitations are asked for only when the roster allows it. The people of a private channel come with those whose account is blocked, when the
+     * reader may remove them (UL-1109): for its screen only, no other list has them.
+     */
+    suspend fun read(slug: String, channelId: String, isPrivate: Boolean): MembersRead = signIns.boundOr(MembersRead.SignInEnded) {
         val id = UUID.fromString(channelId)
         val roster = try {
-            with(closed) { telling(channelId, ChannelAsk.MEMBERS) { channelsApi { channelListMembers(slug, id) } } }.let { answer ->
+            with(closed) { telling(channelId, ChannelAsk.MEMBERS) { channelsApi { channelListMembers(slug, id, IncludeBlockedChannelListMembers.TRUE.takeIf { isPrivate }) } } }.let { answer ->
                 Roster(
                     canInvite = answer.canInvite,
                     candidates = answer.inviteCandidates.map { Member(it.userId.toString(), it.name) },
-                    people = answer.members.map { ChannelPerson(it.userId.toString(), it.name, isAdmin = it.role == ADMIN, canRemove = it.canRemove) },
+                    people = answer.members.map { ChannelPerson(it.userId.toString(), it.name, isAdmin = it.role == ADMIN, canRemove = it.canRemove, isBlocked = it.blocked == true) },
                 )
             }
         } catch (error: Exception) {

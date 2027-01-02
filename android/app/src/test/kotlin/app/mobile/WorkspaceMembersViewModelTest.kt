@@ -75,6 +75,20 @@ class WorkspaceMembersViewModelTest {
         assertTrue(world.conversations.isListed("team", conversation))
     }
 
+    /** UL-1109: neither from a row that has the mark, nor from one that the list has marked since. */
+    @Test
+    fun nobodyWritesToSomebodyBlocked() = screen { world, model ->
+        model.message(world.team, bob.copy(isBlocked = true))
+        runCurrent()
+        world.blocked += "Bob"
+        model.refresh(world.team)
+        runCurrent()
+        model.message(world.team, bob)
+        runCurrent()
+        assertEquals(0, world.count("direct"))
+        assertNull(model.conversation.value)
+    }
+
     @Test
     fun aNewerWishWins() = screen { world, model ->
         world.held += "direct"
@@ -160,7 +174,7 @@ class WorkspaceMembersViewModelTest {
         runCurrent()
         model.show()
         runCurrent()
-        assertEquals(ShownMembers(world.other, world.members.state(world.other).value), model.shown.value)
+        assertEquals(ShownMembers(world.other, world.members.stateWithBlocked(world.other).value), model.shown.value)
         assertTrue(model.shown.value.state.people!!.any { it.userId == bob.userId })
         world.asked.clear()
         for (press in listOf<(Place) -> Unit>({ model.remove(it, bob.userId) }, { model.setRole(it, bob.userId, WorkspaceRole.ADMIN) }, { model.message(it, bob) }, model::refresh)) {

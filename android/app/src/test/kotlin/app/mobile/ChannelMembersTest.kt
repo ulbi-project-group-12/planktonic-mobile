@@ -104,7 +104,7 @@ class ChannelMembersTest {
     private val invited get() = state.invitations?.map { it.name }
 
     private fun TestScope.start() {
-        viewModel.start("team", channelId.toString())
+        viewModel.start("team", channelId.toString(), isPrivate = true)
         runCurrent()
     }
 
@@ -313,7 +313,7 @@ class ChannelMembersTest {
     @Test
     fun aChannelThatIsClosedBeforeTheScreenIsReadWhenItOpens() = runTest {
         val other = idOf("other").toString()
-        viewModel.start("team", other)
+        viewModel.start("team", other, isPrivate = true)
         runCurrent()
         assertTrue("Ada" in names.orEmpty())
         ledger.refuse(channelId.toString(), ChannelAsk.Page)
@@ -1041,7 +1041,7 @@ class ChannelMembersTest {
             "visit" to {
                 viewModel.leave()
                 api.roster = { answer() }
-                viewModel.start("team", channelId.toString())
+                viewModel.start("team", channelId.toString(), isPrivate = true)
             },
             "refusal" to {
                 api.roster = { throw refusal(403, "auth.forbidden") }

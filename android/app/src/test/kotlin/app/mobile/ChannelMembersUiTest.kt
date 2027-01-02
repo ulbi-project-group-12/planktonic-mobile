@@ -91,6 +91,31 @@ class ChannelMembersUiTest {
         assertEquals(listOf("b"), removed)
     }
 
+    /** UL-1109. */
+    @Test
+    fun somebodyBlockedHasAMarkAndCanBeRemoved() {
+        val removed = mutableListOf<String>()
+        val eve = ChannelPerson("e", "Eve", isAdmin = false, canRemove = true, isBlocked = true)
+        val state = mutableStateOf(admin.copy(roster = roster.copy(people = roster.people + eve)))
+        compose.setContent { ChannelInfoScreen(info, onBack = {}, onRetry = {}, onLeave = {}, members = state.value, actions = MembersActions(onRemove = { removed += it })) }
+        reach("Eve")
+        compose.onNodeWithText("Eve").assert(hasText("Member")).assert(hasText("Blocked"))
+        compose.onNodeWithText("Alan").assert(!hasText("Blocked"))
+
+        compose.onNodeWithContentDescription("Remove Eve from the channel").performClick()
+        val text = "They will lose access to this private channel and its history. They can come back by a new invitation only after their account is unblocked."
+        compose.onNodeWithText(text).assertExists()
+        // The rows can go while the question is open: it stays true.
+        state.value = ChannelMembersState()
+        compose.onNodeWithText(text).assertExists()
+        state.value = admin
+        compose.onAllNodesWithText("Remove").let { it[it.fetchSemanticsNodes().lastIndex].performClick() }
+        assertEquals(listOf("e"), removed)
+
+        compose.onNodeWithContentDescription("Remove Alan from the channel").performClick()
+        compose.onNodeWithText("They will lose access to this private channel and its history. To come back, they will need a new invitation.").assertExists()
+    }
+
     @Test
     fun revokingNamesThePersonAndAsksFirst() {
         val revoked = mutableListOf<String>()

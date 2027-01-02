@@ -292,7 +292,7 @@ class RefusalHeardTest {
         Asker("saved") { saved.connected() },
         Asker("rights") { conversations.moderates("team", channel) },
         Asker("names", "members") { conversations.mentionable("team", channel) },
-        Asker("members") { members.read("team", channel) },
+        Asker("members") { members.read("team", channel, isPrivate = true) },
         Asker("participants") { membership.participants("team", channel) },
         Asker("thread") { threads.noteMissed(root) },
         Asker("pin") { pins.pin(channel, "${idOf("message:2")}") },
@@ -1505,7 +1505,7 @@ class RefusalHeardTest {
         val parts = mapOf<String, Pair<String, suspend World.() -> Unit>>(
             "names" to ("members" to { conversations.mentionable("team", channel) }),
             "rights" to ("rights" to { conversations.moderates("team", channel) }),
-            "invitations" to ("invitations" to { members.read("team", channel) }),
+            "invitations" to ("invitations" to { members.read("team", channel, isPrivate = true) }),
         )
         for ((name, part) in parts) world {
             val (kind, ask) = part
@@ -1685,7 +1685,7 @@ class RefusalHeardTest {
     fun invitationsThatMayNotBeReadCloseNothing() = world {
         channelsApi.roster = { ChannelListMembers200Response(canInvite = true, inviteCandidates = emptyList(), members = emptyList()) }
         fails["invitations"] = { httpError(403, """{"code":"channel.forbidden"}""") }
-        begin { members.read("team", channel) }
+        begin { members.read("team", channel, isPrivate = true) }
         assertFalse(isClosed)
     }
 

@@ -11,8 +11,10 @@ import app.mobile.workspace.canChangeRole
 import app.mobile.workspace.canRemove
 import app.mobile.workspace.canTransfer
 import app.mobile.workspace.inOrder
+import app.mobile.workspace.shownTo
 import java.util.Locale
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -22,7 +24,7 @@ class WorkspaceMemberRightsTest {
 
     @Test
     fun onlyTheOwnerChangesRolesAndOnlyBetweenAdminAndMember() {
-        val allowed = buildSet { for (viewer in all) for (target in all) for (to in WorkspaceRole.entries) if (canChangeRole(viewer, target, to)) add(Triple(viewer, target, to)) }
+        val allowed = buildSet { for (viewer in all) for (target in all) for (to in WorkspaceRole.entries) if (canChangeRole(viewer, target, isBlocked = false, to)) add(Triple(viewer, target, to)) }
         assertEquals(setOf(Triple(OWNER, ADMIN, MEMBER), Triple(OWNER, MEMBER, ADMIN)), allowed)
     }
 
@@ -34,7 +36,7 @@ class WorkspaceMemberRightsTest {
 
     @Test
     fun onlyTheOwnerHandsTheWorkspaceOver() {
-        val allowed = buildSet { for (viewer in all) for (target in all) if (canTransfer(viewer, target)) add(viewer to target) }
+        val allowed = buildSet { for (viewer in all) for (target in all) if (canTransfer(viewer, target, isBlocked = false)) add(viewer to target) }
         assertEquals(setOf(OWNER to ADMIN, OWNER to MEMBER), allowed)
     }
 
@@ -52,6 +54,29 @@ class WorkspaceMemberRightsTest {
         // Oneself, whatever the two answers say of one's role, and while nobody knows who that is.
         assertEquals(emptyList<MemberAction>(), menu(OWNER, MEMBER, targetId = "ME"))
         assertEquals(emptyList<MemberAction>(), menu(OWNER, MEMBER, viewerId = null))
+    }
+
+    /** UL-1109. */
+    @Test
+    fun somebodyBlockedCanOnlyBeRemoved() {
+        for (viewer in all) for (target in all) {
+            val case = "$viewer $target"
+            assertFalse(case, canTransfer(viewer, target, isBlocked = true))
+            for (to in WorkspaceRole.entries) assertFalse(case, canChangeRole(viewer, target, isBlocked = true, to))
+            val expected = if (canRemove(viewer, target)) listOf(MemberAction.Remove) else emptyList()
+            assertEquals(case, expected, actionsFor("me", viewer, WorkspaceMember("ann", "Ann", target, isBlocked = true)))
+        }
+    }
+
+    /** As `removableRoles` of the server: who removes nobody does not learn that an account is blocked. */
+    @Test
+    fun theBlockedAreShownToWhomTheServerNamesThem() {
+        fun shown(viewer: WorkspaceRole?) = all.filter { listOf(WorkspaceMember("ann", "Ann", it, isBlocked = true)).shownTo(viewer).isNotEmpty() }
+        assertEquals(listOf(OWNER, ADMIN, MEMBER), shown(OWNER))
+        assertEquals(listOf(OWNER, MEMBER), shown(ADMIN))
+        for (viewer in listOf(MEMBER, null)) assertEquals("$viewer", emptyList<WorkspaceRole?>(), shown(viewer))
+        val others = all.map { WorkspaceMember("$it", "$it", it) }
+        for (viewer in all) assertEquals("$viewer", others, others.shownTo(viewer))
     }
 
     @Test

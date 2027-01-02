@@ -156,7 +156,7 @@ class WorkspaceTransferTest {
 
     /** Every role of the reader that the screen could have shown, in order. */
     private fun TestScope.rolesSeen(world: MembersWorld) = mutableListOf<WorkspaceRole?>().also { seen ->
-        world.members.state(world.team).onEach { if (seen.isEmpty() || seen.last() != it.viewerRole) seen += it.viewerRole }.launchIn(CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler)))
+        world.members.stateWithBlocked(world.team).onEach { if (seen.isEmpty() || seen.last() != it.viewerRole) seen += it.viewerRole }.launchIn(CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler)))
     }
 
     @Test
@@ -308,8 +308,8 @@ class WorkspaceTransferTest {
             later(60_000)
             assertEquals("$index $isProven", 1, world.count("transfer"))
             assertEquals("OWNER", world.roles["Me"])
-            assertNull(world.members.state(world.team).value.busy)
-            assertNull(world.members.state(world.team).value.notice)
+            assertNull(world.members.stateWithBlocked(world.team).value.busy)
+            assertNull(world.members.stateWithBlocked(world.team).value.notice)
         }
     }
 
@@ -408,7 +408,7 @@ class WorkspaceTransferTest {
     fun theWordIsThereBeforeTheTransferIsOver() = world { world ->
         world.roles += mapOf("Me" to "MEMBER", "Ann" to "OWNER")
         var isLost = false
-        world.members.state(world.team).onEach { if (it.viewerRole != WorkspaceRole.OWNER && it.busy == null && it.notice == null) isLost = true }
+        world.members.stateWithBlocked(world.team).onEach { if (it.viewerRole != WorkspaceRole.OWNER && it.busy == null && it.notice == null) isLost = true }
             .launchIn(CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler)))
         press(world)
         assertEquals(MemberProblem.FORBIDDEN, world.problem)
@@ -783,7 +783,7 @@ class WorkspaceTransferTest {
         world.workspaces.select("other")
         world.members.hide(world.team)
         runCurrent()
-        val other = world.members.state(world.other)
+        val other = world.members.stateWithBlocked(world.other)
         world.release("transfer")
         runCurrent()
         assertNull(other.value.handedOver)
