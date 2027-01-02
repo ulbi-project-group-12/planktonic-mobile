@@ -94,7 +94,8 @@ private actor Server: ClientTransport {
     }
     /// The next [times] requests whose path contains [part], or ends with it before a "$", meet [fault].
     func fail(_ part: String, _ fault: Fault, times: Int = .max) { faults.append((part, times, fault)) }
-    func heal() { faults = [] }
+    /// [part]: its fault stays, and no request gets in between.
+    func heal(except part: String? = nil) { faults.removeAll { $0.part != part } }
     /// Lets every answer go.
     func release() async {
         for one in holds.map(\.release) + travelling { await one.raise() }
@@ -4097,8 +4098,7 @@ struct RefusedAskerTests {
         // Nothing is counted before a page is let in, so this one is waited for.
         Task { await world.store.connect() }
         await world.pass(seconds: 2)
-        await world.server.heal()
-        await world.server.fail(asker.part, .missing)
+        await world.server.heal(except: asker.part)
         #expect(await world.pass(upTo: 61) { !feed.isClosed })
         _ = await closedSeconds(world, of: 5)
         let closings = feed.closings

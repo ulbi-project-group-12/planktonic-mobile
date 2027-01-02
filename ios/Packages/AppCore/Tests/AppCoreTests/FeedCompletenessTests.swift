@@ -1266,12 +1266,18 @@ struct FeedCompletenessTests {
         #expect(await eventually { await server.asked.count { $0.contains("afterSeq=20") } == 1 })
     }
 
+    private func rightReads() async -> Int { await server.asked.count { $0.hasSuffix("/team/channels/\(channel)") } }
+
     /// Its turn came behind slow events, when that socket was gone already.
     @Test(arguments: [RereadEnd.drop, .background]) func aLateConnectWithoutItsSocketAsksNothing(kind: RereadEnd) async {
         let feed = await openWindow()
         await server.delete(70)
+        let before = await rightReads()
         store.apply(.connected)
         await end(kind, feed)
+        // The lists were asked for with the connect itself (UL-1121), and after them the right to moderate, the last of
+        // it. The rest waits for its turn.
+        #expect(await eventually { await rightReads() == before + 1 })
         let (asked, state) = (await server.asked.count, store.state)
         await store.connected()
         await pass(seconds: 3)
