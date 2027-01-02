@@ -7,6 +7,7 @@ import app.mobile.workspace.WorkspaceMembersState
 import app.mobile.workspace.WorkspaceRole
 import java.io.IOException
 import java.net.ConnectException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -766,6 +767,44 @@ class WorkspaceMembersRepositoryTest {
         runCurrent()
         assertEquals(0, world.count("remove"))
         assertNull(world.state.busy)
+    }
+
+    /** The request has its token and waits for a connection when the reader signs out. */
+    @Test
+    fun aWriteWithoutAConnectionDoesNotOutliveTheSignIn() {
+        for (name in listOf("role", "remove")) world { world ->
+            val connection = CompletableDeferred<Unit>()
+            world.unconnected[name] = connection
+            if (name == "role") world.members.setRole(world.team, bob, WorkspaceRole.ADMIN) else world.members.remove(world.team, bob)
+            runCurrent()
+            world.signOut()
+            connection.complete(Unit)
+            runCurrent()
+            assertEquals(0, world.count(name))
+            assertEquals("MEMBER", world.roles["Bob"])
+        }
+    }
+
+    /** The answer was lost, the list could not be read, and the next try came to nothing: no word of that is left once the list shows what was asked for. */
+    @Test
+    fun aFailureAfterALostAnswerGoesWithTheList() {
+        for (isRemoval in listOf(false, true)) for (failure in listOf(ConnectException("refused"), refusal(429, "rate_limited", 5), refusal(400, "validation_failed"))) world { world ->
+            val name = if (isRemoval) "remove" else "role"
+            fun act() = if (isRemoval) world.members.remove(world.team, bob) else world.members.setRole(world.team, bob, WorkspaceRole.ADMIN)
+            world.lose(name, IOException("reset"))
+            world.fail("people", httpError(500))
+            act()
+            runCurrent()
+            world.fail(name, failure)
+            act()
+            runCurrent()
+            assertEquals(all, world.rows())
+            assertNotNull(world.state.notice)
+            world.members.refresh(world.team)
+            runCurrent()
+            assertEquals(if (isRemoval) all - "Bob MEMBER" else all.map { if (it == "Bob MEMBER") "Bob ADMIN" else it }, world.rows())
+            assertNull("$name $failure", world.state.notice)
+        }
     }
 
     // Another place

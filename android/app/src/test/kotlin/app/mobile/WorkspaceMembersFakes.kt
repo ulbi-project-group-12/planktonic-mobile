@@ -1,6 +1,7 @@
 package app.mobile
 
 import app.mobile.api.apis.ChannelsApi
+import app.mobile.api.apis.WorkspaceOwnershipApi
 import app.mobile.api.models.AdminTransferWorkspace200Response
 import app.mobile.api.models.ChannelOpenDirectMessage200Response
 import app.mobile.api.models.ChannelOpenDirectMessageRequest
@@ -33,10 +34,13 @@ fun userId(name: String) = "${idOf("user:$name")}"
 
 /** The people of the workspaces "team" and "other" over a server that keeps the rules of the api (UL-627), with the repositories as the app wires them. */
 class MembersWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedInStore(), membersScope: CoroutineScope = scope) {
-    /** [name]: "people", "own", "role", "remove", "direct" or "chats". */
+    /** [name]: "people", "own", "role", "remove", "transfer", "direct" or "chats". */
     class Asked(val name: String, val slug: String) {
         val gate = CompletableDeferred<Unit>()
     }
+
+    /** The server's "Confirm it's you"; the window is open unless a test closes it. */
+    val security = FakeSecurityServer().apply { recent = true }
 
     // The server.
     var isMember = true
@@ -45,6 +49,9 @@ class MembersWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedI
     /** What the workspace says of the reader, when that is of another moment than [roles]. */
     var ownRole: String? = null
     val asked = mutableListOf<Asked>()
+
+    /** The names of the requests that have their token and no connection yet, until the gate opens: then the app is asked for the last time. */
+    val unconnected = mutableMapOf<String, CompletableDeferred<Unit>>()
 
     /** The names of the requests whose answers wait until [release]. */
     val held = mutableSetOf<String>()
@@ -67,6 +74,11 @@ class MembersWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedI
     }
 
     private suspend fun <T> request(name: String, slug: String, work: () -> T): T {
+        unconnected[name]?.let { gate ->
+            val leaving = askedNow()
+            gate.await()
+            leaving.ensureMayLeave()
+        }
         val one = Asked(name, slug).also { asked += it }
         val answer = runCatching {
             failures[name]?.removeFirstOrNull()?.let { throw it }
@@ -105,6 +117,23 @@ class MembersWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedI
 
         override suspend fun projectList(slug: String) = request("chats", slug) { emptyList<app.mobile.api.models.ProjectList200ResponseInner>() }
     }
+
+    /** As workspace-ownership.service.ts decides, in its order. */
+    private val ownershipApi = object : WorkspaceOwnershipApi {
+        override suspend fun workspaceTransferOwnership(slug: String, userId: UUID) = request("transfer", slug) {
+            if (userId == ME) throw refusal(403, "workspace.transfer_forbidden")
+            val name = nameOf(userId)
+            if (roles[name] == "OWNER") {
+                if (roles["Me"] != "ADMIN") throw refusal(403, "workspace.transfer_forbidden")
+            } else {
+                if (roles["Me"] != "OWNER") throw refusal(403, "workspace.transfer_forbidden")
+                if (!security.recent) throw refusal(403, "auth.reauth_required")
+                roles["Me"] = "ADMIN"
+                roles[name] = "OWNER"
+            }
+            AdminTransferWorkspace200Response(name, "OWNER", userId)
+        }
+    }
     private val channelsApi = object : ChannelsApi by FakeChannelsApi() {
         override suspend fun channelOpenDirectMessage(slug: String, channelOpenDirectMessageRequest: ChannelOpenDirectMessageRequest) =
             request("direct", slug) { ChannelOpenDirectMessage200Response(idOf("dm:${nameOf(channelOpenDirectMessageRequest.userId)}")) }
@@ -122,7 +151,9 @@ class MembersWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedI
         access = ChannelAccess(), projects = projects, tasks = tasks, closed = closed,
     )
     val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns, tasks = tasks, closed = closed)
-    val members = WorkspaceMembersRepository(SessionApi(workspaceApi), SessionApi(workspaceApi), tokens.signIns, membersScope, tasks, closed, conversations)
+    val members = WorkspaceMembersRepository(
+        SessionApi(workspaceApi), SessionApi(workspaceApi), SessionApi(ownershipApi), reauthentication(tokens, security, ElapsedClock(), membersScope), tokens.signIns, membersScope, tasks, closed, conversations,
+    )
     private val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, random = Random(1), tasks = tasks, members = members)
 
     val team = Place(tokens.signIns.current!!, "team")

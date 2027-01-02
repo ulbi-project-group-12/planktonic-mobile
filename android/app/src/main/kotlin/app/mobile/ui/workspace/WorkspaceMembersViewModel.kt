@@ -2,6 +2,7 @@ package app.mobile.ui.workspace
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.mobile.auth.Reauthentication
 import app.mobile.auth.SignIns
 import app.mobile.chats.ChannelOpening
 import app.mobile.chats.ConversationRepository
@@ -62,6 +63,9 @@ class WorkspaceMembersViewModel @Inject constructor(
     /** The reader's own id, null while it is not known. */
     val viewerId: StateFlow<String?> get() = signIns.user
 
+    /** "Confirm it's you", for a transfer. */
+    val reauthentication: Reauthentication get() = members.reauthentication
+
     private val conversationState = MutableStateFlow<MemberConversation?>(null)
     val conversation: StateFlow<MemberConversation?> = conversationState.asStateFlow()
     private var opening: Job? = null
@@ -101,6 +105,10 @@ class WorkspaceMembersViewModel @Inject constructor(
     fun refresh(at: Place?) = on(at, members::refresh)
     fun setRole(at: Place?, userId: String, role: WorkspaceRole) = on(at) { members.setRole(it, userId, role) }
     fun remove(at: Place?, userId: String) = on(at) { members.remove(it, userId) }
+    fun transfer(at: Place?, userId: String) = on(at) { members.transfer(it, userId) }
+
+    /** The dialog of a transfer opens or closes. */
+    fun endTransfer(at: Place?) = on(at, members::endTransfer)
 
     private fun on(at: Place?, act: (Place) -> Unit) {
         if (at != null && at == place.value) act(at)
@@ -154,8 +162,9 @@ class WorkspaceMembersViewModel @Inject constructor(
         if (result == OpenResult.Forbidden) members.reread(at)
     }
 
-    /** The screen is gone: a conversation that is not ready yet opens over nothing else. */
+    /** The screen is gone: a conversation that is not ready yet opens over nothing else, and nothing more is sent for a transfer. */
     fun leave() {
+        members.leaveTransfers()
         opening?.cancel()
         opening = null
         conversationState.value = null

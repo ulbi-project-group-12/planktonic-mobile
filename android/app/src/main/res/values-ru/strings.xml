@@ -1137,4 +1137,15 @@
     <string name="members_left">Участник больше не состоит в пространстве.</string>
     <string name="members_role_unknown">Сервер не ответил: роль могла измениться (%1$s). Проверьте список, прежде чем пробовать ещё раз.</string>
     <string name="members_remove_unknown">Сервер не ответил: возможно, участник уже убран (%1$s). Проверьте список, прежде чем пробовать ещё раз.</string>
+    <string name="members_transfer">Передать пространство…</string>
+    <string name="members_transfer_title">Передать пространство</string>
+    <string name="members_transfer_body">Новым владельцем станет %1$s. Вы останетесь в пространстве администратором.</string>
+    <string name="members_transfer_warning">Вернуть владение сможет только новый владелец.</string>
+    <string name="members_transfer_confirm">Передать</string>
+    <string name="members_transfer_pending">Передаём…</string>
+    <string name="members_transfer_failed">Пространство не передано. %1$s</string>
+    <string name="members_transfer_forbidden">Передать пространство может только владелец, а вы им сейчас не являетесь.</string>
+    <string name="members_transfer_changed">Роль этого участника только что изменили. Проверьте её и попробуйте ещё раз.</string>
+    <string name="members_transfer_unknown">Сервер не ответил: возможно, у пространства уже новый владелец. Проверьте подключение и попробуйте ещё раз: если пространство уже передано, ничего не изменится.</string>
+    <string name="members_transfer_done">Новый владелец — %1$s. Вы теперь администратор.</string>
 </resources>

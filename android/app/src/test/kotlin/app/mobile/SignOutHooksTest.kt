@@ -63,6 +63,7 @@ class SignOutHooksTest {
             Triple(hooks.first { it is LinkedAccounts }!!, "unlinkApi", "list"),
             Triple(hooks.first { it is PasskeySettings }!!, "removeApi", "api"),
             Triple(hooks.first { it is WorkspaceMembersRepository }!!, "changeApi", "api"),
+            Triple(hooks.first { it is WorkspaceMembersRepository }!!, "ownershipApi", "api"),
         )) {
             assertFalse("${owner.javaClass.simpleName}.$change", repeats(owner, change))
             assertTrue("${owner.javaClass.simpleName}.$read", repeats(owner, read))

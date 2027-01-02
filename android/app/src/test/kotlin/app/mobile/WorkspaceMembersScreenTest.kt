@@ -97,6 +97,8 @@ class WorkspaceMembersScreenTest {
         onMessage = { done += "message ${it.name}" },
         onSetRole = { id, role -> done += "$id $role" },
         onRemove = { done += "remove $it" },
+        onTransfer = { done += "transfer $it" },
+        onTransferEnded = { done += "end" },
     )
 
     @Before
@@ -158,6 +160,7 @@ class WorkspaceMembersScreenTest {
         menuOf("Bob").performClick()
         node("Remove").assertIsDisplayed()
         node("Role: Admin").assertDoesNotExist()
+        node("Transfer the workspace…").assertDoesNotExist()
         node("Message").performClick()
         assertEquals(listOf("message Bob"), done)
         for (viewer in listOf(WorkspaceRole.MEMBER, null)) {
@@ -171,6 +174,7 @@ class WorkspaceMembersScreenTest {
         menuOf("Gus").performClick()
         node("Remove").assertDoesNotExist()
         node("Role: Member").assertDoesNotExist()
+        node("Transfer the workspace…").assertDoesNotExist()
     }
 
     /** The right is lost while the menu is open: no item moves, and none of them can be pressed any more. */
@@ -192,7 +196,7 @@ class WorkspaceMembersScreenTest {
         conversation = MemberConversation.Opening
         show()
         menuOf("Ann").performClick()
-        for (item in listOf("Message", "Role: Member", "Remove")) node(item).assertIsNotEnabled()
+        for (item in listOf("Message", "Role: Member", "Transfer the workspace…", "Remove")) node(item).assertIsNotEnabled()
     }
 
     @Test
@@ -226,6 +230,115 @@ class WorkspaceMembersScreenTest {
             compose.runOnIdle { state = read }
             compose.waitForIdle()
             node("Remove from the workspace?").assertDoesNotExist()
+        }
+    }
+
+    private val toBob = MemberChange.Transfer("bob", "Bob")
+    private val transferTitle = "Transfer the workspace"
+
+    private fun askAboutTransfer() {
+        menuOf("Bob").performClick()
+        node("Transfer the workspace…").performClick()
+        node(transferTitle).assertIsDisplayed()
+        done.clear()
+    }
+
+    @Test
+    fun aTransferSaysWhoCanGiveItBackAndStaysUntilItIsDone() {
+        val tester = show()
+        menuOf("Bob").performClick()
+        node("Transfer the workspace…").performClick()
+        node("Bob will become the owner. You will stay in the workspace as an admin.").assertIsDisplayed()
+        node("Only the new owner can give the workspace back.").assertIsDisplayed()
+        assertEquals("what an earlier one was told goes, and nothing is sent", listOf("end"), done)
+        done.clear()
+        tester.emulateSavedInstanceStateRestore()
+        inDialog("Transfer").performClick()
+        assertEquals(listOf("transfer bob"), done)
+        compose.runOnIdle { state = read.copy(busy = toBob) }
+        inDialog("Transferring…").assertIsNotEnabled()
+        // Rows that are in doubt, or a right that is read again, close nothing that is out.
+        compose.runOnIdle { state = WorkspaceMembersState(busy = toBob) }
+        inDialog("Transferring…").assertIsDisplayed()
+        compose.runOnIdle { state = read.copy(people = listOf(me.copy(role = WorkspaceRole.ADMIN), ann, bob.copy(role = WorkspaceRole.OWNER)), viewerRole = WorkspaceRole.ADMIN, handedOver = toBob) }
+        node(transferTitle).assertDoesNotExist()
+        node("Bob is now the owner. You are an admin.").assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        menuOf("Ann").performClick()
+        node("Transfer the workspace…").assertDoesNotExist()
+        node("Role: Member").assertDoesNotExist()
+    }
+
+    @Test
+    fun aClosedTransferSendsNothing() {
+        show()
+        askAboutTransfer()
+        inDialog("Cancel").performClick()
+        node(transferTitle).assertDoesNotExist()
+        assertEquals(listOf("end"), done)
+        // An answer after that is told in the list.
+        compose.runOnIdle { state = read.copy(notice = MemberNotice(toBob, MemberProblem.CHANGED)) }
+        node(transferTitle).assertDoesNotExist()
+        node("The workspace was not transferred. Someone has just changed this member’s role. Check it and try again.").assertIsDisplayed()
+    }
+
+    @Test
+    fun theDialogSaysWhyAndWhetherARepeatHelps() {
+        show()
+        askAboutTransfer()
+        val polite = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
+        for ((problem, text) in listOf(
+            MemberProblem.UNKNOWN to "No answer from the server: the workspace may already have a new owner. Check your connection and try again: if it has already been transferred, nothing will change.",
+            MemberProblem.CHANGED to "The workspace was not transferred. Someone has just changed this member’s role. Check it and try again.",
+            MemberProblem.OFFLINE to "The workspace was not transferred. No connection to the server. Check the network and try again.",
+            MemberProblem.NOT_CONFIRMED to "The workspace was not transferred. The server still asks to confirm it’s you. Try again.",
+            MemberProblem.FAILED to "The workspace was not transferred. The server cannot do this right now. Try again later.",
+        )) {
+            compose.runOnIdle { state = read.copy(notice = MemberNotice(toBob, problem)) }
+            // In the dialog only, and not behind it too.
+            node(text).assertIsDisplayed().assert(polite).assert(hasAnyAncestor(isDialog()))
+            inDialog("Transfer").assertIsEnabled()
+        }
+        // An earlier try may have been done: why this one was not, and not a word of the workspace.
+        for ((problem, text) in listOf(
+            MemberProblem.FORBIDDEN to "Only the owner can transfer the workspace, and you are not the owner now.",
+            MemberProblem.NOT_CONFIRMED to "The server still asks to confirm it’s you. Try again.",
+        )) {
+            compose.runOnIdle { state = read.copy(notice = MemberNotice(toBob, problem, isUnclear = true)) }
+            node(text).assertIsDisplayed()
+        }
+        compose.runOnIdle { state = read.copy(isResting = true, notice = MemberNotice(toBob, MemberProblem.RATE_LIMITED)) }
+        inDialog("Transfer").assertIsNotEnabled()
+        // Nobody knows the right now: it may come back.
+        compose.runOnIdle { state = read.copy(viewerRole = null, notice = MemberNotice(toBob, MemberProblem.UNKNOWN)) }
+        inDialog("Transfer").assertIsNotEnabled()
+        val gone = read.copy(people = listOf(me, ann))
+        val noOwner = read.copy(viewerRole = WorkspaceRole.ADMIN)
+        for ((over, text) in listOf(
+            read.copy(viewerRole = null, notice = MemberNotice(toBob, MemberProblem.FORBIDDEN)) to "The workspace was not transferred. Only the owner can transfer the workspace, and you are not the owner now.",
+            gone.copy(notice = MemberNotice(toBob, MemberProblem.LEFT)) to "The workspace was not transferred. This person is no longer a member of the workspace.",
+            noOwner.copy(notice = MemberNotice(toBob, MemberProblem.UNKNOWN)) to null,
+        )) {
+            compose.runOnIdle { state = over }
+            text?.let { node(it).assertIsDisplayed() }
+            inDialog("Transfer").assertDoesNotExist()
+            inDialog("Close").assertIsDisplayed()
+        }
+        done.clear()
+        inDialog("Close").performClick()
+        assertEquals(listOf("end"), done)
+        node(transferTitle).assertDoesNotExist()
+    }
+
+    @Test
+    fun theTransferIsNotAskedAboutWithoutThePersonOrTheRight() {
+        show()
+        for (without in listOf(read.copy(people = listOf(me, ann)), read.copy(viewerRole = null), WorkspaceMembersState(), WorkspaceMembersState(failure = MembersFailure.WORKSPACE_GONE))) {
+            askAboutTransfer()
+            compose.runOnIdle { state = without }
+            node(transferTitle).assertDoesNotExist()
+            compose.runOnIdle { state = read }
+            compose.waitForIdle()
+            node(transferTitle).assertDoesNotExist()
         }
     }
 
@@ -285,12 +398,20 @@ class WorkspaceMembersScreenTest {
         node("Владелец").assertIsDisplayed()
         menuOf("Bob", "Действия").performClick()
         node("Роль: Участник").assertIsSelected()
+        node("Передать пространство…").performClick()
+        node("Новым владельцем станет Bob. Вы останетесь в пространстве администратором.").assertIsDisplayed()
+        node("Вернуть владение сможет только новый владелец.").assertIsDisplayed()
+        inDialog("Отмена").performClick()
+        done.clear()
+        menuOf("Bob", "Действия").performClick()
         node("Убрать").performClick()
         node("Убрать из пространства?").assertIsDisplayed()
         inDialog("Убрать").performClick()
         assertEquals(listOf("remove bob"), done)
         compose.runOnIdle { state = read.copy(notice = MemberNotice(removal, MemberProblem.UNKNOWN)) }
         node("Сервер не ответил: возможно, участник уже убран (Bob). Проверьте список, прежде чем пробовать ещё раз.").assertIsDisplayed()
+        compose.runOnIdle { state = read.copy(handedOver = toBob) }
+        node("Новый владелец — Bob. Вы теперь администратор.").assertIsDisplayed()
     }
 
     // The shell
@@ -367,6 +488,15 @@ class WorkspaceMembersScreenTest {
         assertEquals(world.other, model.shown.value.place)
         node("Bob").assertIsDisplayed()
         node("Remove from the workspace?").assertDoesNotExist()
+        // The same of a transfer.
+        menuOf("Bob").performClick()
+        node("Transfer the workspace…").performClick()
+        node(transferTitle).assertIsDisplayed()
+        runBlocking { world.workspaces.select("team") }
+        compose.waitForIdle()
+        assertEquals(world.team, model.shown.value.place)
+        node("Bob").assertIsDisplayed()
+        node(transferTitle).assertDoesNotExist()
     }
 
     @Test
