@@ -36,6 +36,7 @@ import app.mobile.projects.NewProjects
 import app.mobile.projects.ProjectPages
 import app.mobile.tasks.Place
 import app.mobile.tasks.TaskRepository
+import app.mobile.workspace.WorkspaceMembersRepository
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -95,6 +96,7 @@ class RealtimeSync @Inject constructor(
     private val notifications: NotificationCenter? = null,
     private val projectPages: ProjectPages? = null,
     private val newProjects: NewProjects? = null,
+    private val members: WorkspaceMembersRepository? = null,
 ) : RealtimeHandler, SignOutHook {
     /** One live position waiting for the profile or for the channel's first list row. */
     private data class PendingMessage(val channelId: String, val seq: Long, val authorId: String, val mention: Boolean = false)
@@ -451,6 +453,7 @@ class RealtimeSync @Inject constructor(
                 mentions?.connected()
                 notifications?.connected()
                 projectPages?.connected()
+                members?.connected()
                 shownSlug?.let(::readRight)
                 beginConnect(shownSlug)
             }
@@ -461,6 +464,7 @@ class RealtimeSync @Inject constructor(
                 saved?.disconnected()
                 mentions?.disconnected()
                 notifications?.disconnected()
+                members?.disconnected()
                 conversations.disconnected()
                 tasks?.disconnected()
             }
@@ -702,7 +706,10 @@ class RealtimeSync @Inject constructor(
                 val slug = text(data, "workspaceSlug") ?: return
                 val projectKey = text(data, "projectKey")?.uppercase()
                 if (name == PROJECT_CHANGED && projectKey == null) return
-                write { projectPages?.changed(slug, projectKey.takeIf { name == PROJECT_CHANGED }) }
+                write {
+                    projectPages?.changed(slug, projectKey.takeIf { name == PROJECT_CHANGED })
+                    if (name == WORKSPACE_CHANGED) members?.changed(slug)
+                }
                 if (slug != currentSlug()) return
                 if (name == WORKSPACE_CHANGED) write { readRight(slug) }
                 askForList()

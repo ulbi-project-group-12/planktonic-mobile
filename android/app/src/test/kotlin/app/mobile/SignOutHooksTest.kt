@@ -6,6 +6,7 @@ import app.mobile.auth.LinkedAccounts
 import app.mobile.auth.PasskeySettings
 import app.mobile.auth.SignOutHook
 import app.mobile.auth.TwoFactorSettings
+import app.mobile.workspace.WorkspaceMembersRepository
 import java.lang.reflect.Proxy
 import java.security.Security
 import javax.inject.Provider
@@ -61,6 +62,7 @@ class SignOutHooksTest {
             Triple(hooks.first { it is DeviceSessions }!!, "endApi", "api"),
             Triple(hooks.first { it is LinkedAccounts }!!, "unlinkApi", "list"),
             Triple(hooks.first { it is PasskeySettings }!!, "removeApi", "api"),
+            Triple(hooks.first { it is WorkspaceMembersRepository }!!, "changeApi", "api"),
         )) {
             assertFalse("${owner.javaClass.simpleName}.$change", repeats(owner, change))
             assertTrue("${owner.javaClass.simpleName}.$read", repeats(owner, read))
@@ -85,5 +87,6 @@ class SignOutHooksTest {
         assertTrue("TwoFactorSettings", hooks.any { it is TwoFactorSettings })
         assertTrue("LinkedAccounts", hooks.any { it is LinkedAccounts })
         assertTrue("PasskeySettings", hooks.any { it is PasskeySettings })
+        assertTrue("WorkspaceMembersRepository", hooks.any { it is WorkspaceMembersRepository })
     }
 }
