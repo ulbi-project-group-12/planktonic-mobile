@@ -33,6 +33,19 @@ func untilTrue(_ location: SourceLocation = #_sourceLocation, _ condition: @Main
     Issue.record("never came", sourceLocation: location)
 }
 
+extension Task where Failure == Never {
+    /// Its value, or a failed test instead of one that never ends.
+    func end(_ location: SourceLocation = #_sourceLocation) async -> Success {
+        let limit = Task<Void, Never> {
+            guard (try? await Task<Never, Never>.sleep(for: .seconds(10))) != nil else { return }
+            Issue.record("never ended", sourceLocation: location)
+            cancel()
+        }
+        defer { limit.cancel() }
+        return await value
+    }
+}
+
 /// The account of [name] as the server has it, with the rules of two-factor.service.ts and reauth.service.ts.
 /// `before` runs before a request has its effect, `after` between the effect and the answer; both get the
 /// request's name.

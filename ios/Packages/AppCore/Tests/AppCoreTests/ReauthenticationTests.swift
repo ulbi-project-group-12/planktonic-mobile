@@ -47,7 +47,7 @@ struct ReauthenticationTests {
 
     @Test func anActionThatNeedsNoProofAsksNothing() async {
         let actions = Count()
-        #expect(await act(actions, refusals: 0).value == .done)
+        #expect(await act(actions, refusals: 0).end() == .done)
         #expect(actions.value == 1)
         #expect(reauth.state == nil)
         #expect(await server.requests.isEmpty)
@@ -60,7 +60,7 @@ struct ReauthenticationTests {
         #expect(reauth.state?.method == .password)
         #expect(actions.value == 1)
         await reauth.confirm(password: accountPassword)
-        #expect(await action.value == .done)
+        #expect(await action.end() == .done)
         #expect(actions.value == 2)
         #expect(reauth.state == nil)
     }
@@ -70,7 +70,7 @@ struct ReauthenticationTests {
         let action = act(actions, refusals: 5)
         await asked()
         await reauth.confirm(password: accountPassword)
-        #expect(await action.value == .refused(403, "auth.reauth_required"))
+        #expect(await action.end() == .refused(403, "auth.reauth_required"))
         #expect(actions.value == 2)
         #expect(reauth.state == nil)
     }
@@ -91,14 +91,14 @@ struct ReauthenticationTests {
         let action = act(actions)
         await asked()
         reauth.cancel()
-        #expect(await action.value == .declined)
+        #expect(await action.end() == .declined)
         #expect(actions.value == 1)
         #expect(reauth.state == nil)
     }
 
     @Test func anActionThatWasLeftMeanwhileAsksNothing() async {
         let actions = Count()
-        #expect(await act(actions, wanted: { false }).value == .declined)
+        #expect(await act(actions, wanted: { false }).end() == .declined)
         #expect(actions.value == 1)
         #expect(reauth.state == nil)
     }
@@ -109,7 +109,7 @@ struct ReauthenticationTests {
         await asked()
         left.value = 1
         await reauth.confirm(password: accountPassword)
-        #expect(await action.value == .declined)
+        #expect(await action.end() == .declined)
         #expect(actions.value == 1)
     }
 
@@ -124,8 +124,8 @@ struct ReauthenticationTests {
         await untilTrue { await server.sent("proof") == 1 }
         reauth.cancel()
         await gate.raise()
-        await proof.value
-        #expect(await action.value == .declined)
+        await proof.end()
+        #expect(await action.end() == .declined)
         #expect(actions.value == 1)
         #expect(await server.sent("proof") == 1)
     }
@@ -141,8 +141,8 @@ struct ReauthenticationTests {
             reauth.retire()
         }
         await gate.raise()
-        await end.value
-        #expect(await action.value == .declined)
+        await end.end()
+        #expect(await action.end() == .declined)
         #expect(actions.value == 1)
     }
 
@@ -152,9 +152,9 @@ struct ReauthenticationTests {
         await asked()
         reauth.retire()
         #expect(reauth.state == nil)
-        #expect(await action.value == .declined)
+        #expect(await action.end() == .declined)
         let sent = await server.requests.count
-        #expect(await act(actions).value == .declined)
+        #expect(await act(actions).end() == .declined)
         await reauth.confirm(password: accountPassword)
         await reauth.sendCode()
         #expect(actions.value == 1)
@@ -162,12 +162,17 @@ struct ReauthenticationTests {
     }
 
     /// The refusal comes when the sign-in is already over.
-    @Test func aRefusalAfterTheSignOutAsksNothing() async throws {
-        let value: Int? = try await reauth.confirmed {
-            reauth.retire()
-            throw APIError(status: 403, code: "auth.reauth_required")
+    @Test func aRefusalAfterTheSignOutAsksNothing() async {
+        let action = Task { [reauth] in
+            do {
+                let value: Int? = try await reauth.confirmed {
+                    reauth.retire()
+                    throw APIError(status: 403, code: "auth.reauth_required")
+                }
+                return value == nil
+            } catch { return false }
         }
-        #expect(value == nil)
+        #expect(await action.end())
         #expect(reauth.state == nil)
     }
 
@@ -175,7 +180,7 @@ struct ReauthenticationTests {
         let action = act()
         await asked()
         action.cancel()
-        #expect(await action.value == .declined)
+        #expect(await action.end() == .declined)
         await untilTrue { reauth.state == nil }
     }
 
@@ -190,11 +195,11 @@ struct ReauthenticationTests {
         let action = act()
         await asked()
         await gate.raise()
-        await old.value
+        await old.end()
         #expect(reauth.state?.failure == nil)
         #expect(reauth.state?.busy == false)
         await reauth.confirm(password: accountPassword)
-        #expect(await action.value == .done)
+        #expect(await action.end() == .done)
     }
 
     @Test func aWrongPasswordKeepsTheSheetOpen() async {
@@ -204,7 +209,7 @@ struct ReauthenticationTests {
         #expect(reauth.state?.failure == .wrong)
         #expect(reauth.state?.busy == false)
         await reauth.confirm(password: accountPassword)
-        #expect(await action.value == .done)
+        #expect(await action.end() == .done)
     }
 
     @Test func anAccountWithoutAPasswordGetsALetter() async {
@@ -220,7 +225,7 @@ struct ReauthenticationTests {
         await reauth.sendCode()
         #expect(await server.sent("letter") == 1, "not again within a minute")
         await reauth.confirm(code: " 654 321 ")
-        #expect(await action.value == .done)
+        #expect(await action.end() == .done)
     }
 
     @Test func aLetterOutlivesTheSheetUntilItsCodeEnds() async {
@@ -249,7 +254,7 @@ struct ReauthenticationTests {
         await asked()
         await reauth.sendCode()
         await reauth.confirm(code: letterCode)
-        #expect(await action.value == .done)
+        #expect(await action.end() == .done)
         _ = act()
         await asked()
         #expect(reauth.state?.letter == nil)
@@ -270,7 +275,7 @@ struct ReauthenticationTests {
         await asked()
         #expect(reauth.state?.letter == nil)
         await gate.raise()
-        await letter.value
+        await letter.end()
         #expect(reauth.state?.letter == .sent)
         #expect(reauth.resendIn == 60)
         reauth.cancel()
@@ -292,7 +297,7 @@ struct ReauthenticationTests {
         await asked()
         await reauth.sendCode()
         await gate.raise()
-        await proof.value
+        await proof.end()
         #expect(reauth.state?.letter == .sent)
         reauth.cancel()
     }
@@ -307,7 +312,7 @@ struct ReauthenticationTests {
         #expect(reauth.state?.failure == .offline)
         #expect(await server.sent("letter") == 1, "never sent again by itself")
         await reauth.confirm(code: letterCode)
-        #expect(await action.value == .done)
+        #expect(await action.end() == .done)
     }
 
     @Test func aLetterRefusedForOneSentAMomentAgoOffersTheFieldAndWaits() async {
@@ -354,7 +359,7 @@ struct ReauthenticationTests {
         #expect(await server.sent("proof") == 1, "nothing is sent before its end")
         clock.advance(by: .seconds(wait))
         await reauth.confirm(password: accountPassword)
-        #expect(await action.value == .done)
+        #expect(await action.end() == .done)
     }
 
     @Test func aLaterAnswerShortensNoLongerWait() async {
@@ -374,7 +379,7 @@ struct ReauthenticationTests {
         await server.hook(before: { _ in throw Refusal(429, "auth.too_many_reauth_attempts", retryAfter: 600) })
         await reauth.confirm(password: accountPassword)
         await gate.raise()
-        await old.value
+        await old.end()
         #expect(reauth.retryIn == 600)
         reauth.cancel()
     }
@@ -387,7 +392,7 @@ struct ReauthenticationTests {
         #expect(reauth.state?.failure == .offline)
         await server.lose("proof", done: true)
         await reauth.confirm(password: accountPassword)
-        #expect(await action.value == .done)
+        #expect(await action.end() == .done)
         #expect(await server.sent("proof") == 2)
     }
 
@@ -414,6 +419,6 @@ struct ReauthenticationTests {
         #expect(reauth.state?.method == .password)
         #expect(reauth.state?.failure == nil)
         await reauth.confirm(password: accountPassword)
-        #expect(await action.value == .done)
+        #expect(await action.end() == .done)
     }
 }

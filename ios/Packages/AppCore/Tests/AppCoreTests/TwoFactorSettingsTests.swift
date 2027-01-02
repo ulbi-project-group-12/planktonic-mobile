@@ -90,7 +90,7 @@ struct TwoFactorSettingsTests {
         await proofAsked()
         #expect(state.key == nil)
         await two.reauthentication.confirm(password: accountPassword)
-        await start.value
+        await start.end()
         #expect(state.step == .connect)
         #expect(state.key?.secret == (await server.pending))
         #expect(await server.sent("setup") == 2)
@@ -112,7 +112,7 @@ struct TwoFactorSettingsTests {
         let confirm = Task { await two.confirm(code: appCode) }
         await proofAsked()
         await two.reauthentication.confirm(password: accountPassword)
-        await confirm.value
+        await confirm.end()
         #expect(state.codes?.codes == (await server.codes))
         #expect(await server.sent("confirm") == 2)
     }
@@ -124,7 +124,7 @@ struct TwoFactorSettingsTests {
         let start = Task { await two.start() }
         await proofAsked()
         await two.reauthentication.confirm(password: accountPassword)
-        await start.value
+        await start.end()
         #expect(state.failure == .notConfirmed)
         #expect(await server.sent("setup") == 2)
         #expect(state.work == nil)
@@ -136,7 +136,7 @@ struct TwoFactorSettingsTests {
         let confirm = Task { await two.confirm(code: appCode) }
         await proofAsked()
         two.reauthentication.cancel()
-        await confirm.value
+        await confirm.end()
         #expect(state.step == .verify)
         #expect(state.key != nil)
         #expect(state.failure == nil)
@@ -217,7 +217,7 @@ struct TwoFactorSettingsTests {
         two.back()
         #expect(state.step == nil)
         await gate.raise()
-        await start.value
+        await start.end()
         #expect(state.failure == nil, "no error of a closed step")
         two.openSetup()
         #expect(two.setupRetryIn == 600)
@@ -332,7 +332,7 @@ struct TwoFactorSettingsTests {
         let confirm = Task { await two.confirm(code: appCode) }
         await proofAsked()
         visit.end()
-        await confirm.value
+        await confirm.end()
         #expect(two.reauthentication.state == nil)
         await enter()
         #expect(state.missing == .turnedOn)
@@ -475,9 +475,11 @@ struct TwoFactorSettingsTests {
         #expect(state.question == .turnOff)
         #expect(!state.sheetCanBeSwiped)
         await answer(.newCodes)
+        // The same button twice.
+        await two.answer(.turnOff, password: accountPassword, code: appCode)
         await two.load()
         await gate.raise()
-        await off.value
+        await off.end()
         #expect(await server.requests == ["status", "disable"])
     }
 
@@ -511,14 +513,14 @@ struct TwoFactorSettingsTests {
         let confirm = Task { await two.confirm(code: appCode) }
         await untilTrue { await server.enabled }
         await read.raise()
-        await load.value
+        await load.end()
         #expect(state.step == .verify)
         #expect(state.status?.enabled == true)
         two.back()
         two.closeSetup()
         #expect(state.step == .verify, "not closed either")
         await code.raise()
-        await confirm.value
+        await confirm.end()
         #expect(state.codes?.codes == (await server.codes))
         #expect(state.missing == nil)
     }
@@ -533,10 +535,10 @@ struct TwoFactorSettingsTests {
         await proofAsked()
         await server.turnOn()
         await read.raise()
-        await load.value
+        await load.end()
         #expect(state.step == .verify, "the codes may still come")
         two.reauthentication.cancel()
-        await confirm.value
+        await confirm.end()
         #expect(state.missing == .turnedOn)
         #expect(state.step == nil)
     }
@@ -549,7 +551,7 @@ struct TwoFactorSettingsTests {
         await server.hook()
         await answer(.turnOff)
         await old.raise()
-        await load.value
+        await load.end()
         #expect(state.status == Status(enabled: false, codesLeft: 0))
         #expect(!state.loading)
     }
@@ -583,6 +585,20 @@ struct TwoFactorSettingsTests {
 
     // MARK: - The screen goes
 
+    /// The key of a setup that was closed meanwhile.
+    @Test func aKeyThatComesAfterTheSetupWasClosedIsDropped() async {
+        await server.set(recent: true)
+        await enter()
+        two.openSetup()
+        let gate = await hold("setup", afterEffect: true)
+        let start = Task { await two.start() }
+        await sent("setup", 1)
+        two.closeSetup()
+        await gate.raise()
+        await start.end()
+        #expect(state == State(status: Status(enabled: false, codesLeft: 0)))
+    }
+
     @Test func codesNotSavedYetOutliveTheScreenAndTheKeyDoesNot() async {
         await toCode()
         visit.end()
@@ -596,7 +612,7 @@ struct TwoFactorSettingsTests {
         visit.end()
         #expect(state.key != nil, "the answer may still bring the codes")
         await gate.raise()
-        await confirm.value
+        await confirm.end()
         #expect(state.codes?.codes == (await server.codes))
         #expect(state.key == nil)
         await server.hook()
@@ -614,7 +630,7 @@ struct TwoFactorSettingsTests {
         await sent("confirm", 1)
         visit.end()
         await gate.raise()
-        await confirm.value
+        await confirm.end()
         #expect(state == State())
     }
 
@@ -624,7 +640,7 @@ struct TwoFactorSettingsTests {
         let start = Task { await two.start() }
         await proofAsked()
         visit.end()
-        await start.value
+        await start.end()
         #expect(two.reauthentication.state == nil)
         #expect(state == State())
         #expect(await server.sent("setup") == 1)
@@ -639,7 +655,7 @@ struct TwoFactorSettingsTests {
         await sent("setup", 1)
         if leaves { visit.end() } else { two.closeSetup() }
         await gate.raise()
-        await start.value
+        await start.end()
         #expect(two.reauthentication.state == nil)
         #expect(state.work == nil && state.step == nil && state.failure == nil)
         #expect(await server.sent("method") == 0)
@@ -695,7 +711,7 @@ struct TwoFactorSettingsTests {
         #expect(state == State())
         let sent = await server.requests.count
         await gate.raise()
-        await action.value
+        await action.end()
         #expect(state == State())
         #expect(await server.requests.count == sent, "nothing more is sent")
     }
@@ -720,9 +736,29 @@ struct TwoFactorSettingsTests {
         two.retire()
         let sent = await server.requests.count
         await gate.raise()
-        await action.value
+        await action.end()
         #expect(state == State())
         #expect(await server.requests.count == sent)
+    }
+
+    /// Also a refusal: its wait is of the last account.
+    @Test(arguments: [true, false])
+    func aLateRateLimitOfTheLastAccountIsDropped(_ setup: Bool) async {
+        if setup {
+            await enter()
+            two.openSetup()
+        } else {
+            await on()
+        }
+        let request = setup ? "setup" : "disable"
+        let gate = await hold(request, then: Refusal(429, "auth.too_many_two_factor_attempts", retryAfter: 600))
+        let action = Task { if setup { await two.start() } else { await answer(.turnOff) } }
+        await sent(request, 1)
+        two.retire()
+        await gate.raise()
+        await action.end()
+        #expect(state == State())
+        #expect(two.setupRetryIn == 0 && two.manageRetryIn == 0)
     }
 
     @Test func aSignOutAtEveryStepLeavesNothingAndNothingStartsAgain() async {
@@ -748,7 +784,7 @@ struct TwoFactorSettingsTests {
         let start = Task { await two.start() }
         await proofAsked()
         two.retire()
-        await start.value
+        await start.end()
         #expect(two.reauthentication.state == nil)
         #expect(state == State())
         #expect(await server.sent("setup") == 1)
@@ -973,7 +1009,10 @@ private actor Gates {
 /// The store and the sign-in it belongs to.
 @MainActor
 struct TwoFactorSessionTests {
-    private func signedIn(_ me: @escaping @Sendable () async -> (Int, String) = { (200, meBody) }) async -> (
+    private func signedIn(
+        _ me: @escaping @Sendable () async -> (Int, String) = { (200, meBody) },
+        logout: @escaping @Sendable () async -> (Int, String) = { (200, "{}") }
+    ) async -> (
         SessionStore, InMemoryTokenStore, ScriptedTransport
     ) {
         let transport = ScriptedTransport { path, _, _ in
@@ -983,6 +1022,7 @@ struct TwoFactorSessionTests {
             case "/api/auth/two-factor/setup": (200, #"{"secret":"KEY","otpauthUrl":"otpauth://totp/a?secret=KEY"}"#)
             case "/api/auth/two-factor/confirm": (200, #"{"recoveryCodes":["AAAA-BBBB"]}"#)
             case "/api/auth/sessions": (200, "[]")
+            case "/api/auth/logout": await logout()
             default: (200, "{}")
             }
         }
@@ -1005,13 +1045,19 @@ struct TwoFactorSessionTests {
     }
 
     @Test func aSignOutEndsTheStoreBeforeTheServerAnswers() async throws {
-        let (store, _, transport) = await signedIn()
+        let answer = Flag()
+        let (store, _, transport) = await signedIn(logout: {
+            await answer.untilRaised()
+            return (200, "{}")
+        })
         let visit = TwoFactorVisit()
         let two = try await codes(store, visit)
         let end = Task { await store.signOut() }
-        await untilTrue { two.retired }
-        #expect(two.state == .init())
-        await end.value
+        await untilTrue { await transport.count("/api/auth/logout") == 1 }
+        #expect(two.retired && two.state == .init())
+        #expect(store.twoFactorSettings != nil, "the server has not answered")
+        await answer.raise()
+        await end.end()
         #expect(await transport.count("/api/auth/logout") == 1)
         #expect(store.twoFactorSettings == nil)
     }
