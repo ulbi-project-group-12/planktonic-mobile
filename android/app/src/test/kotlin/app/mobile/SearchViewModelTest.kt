@@ -1,6 +1,7 @@
 package app.mobile
 
 import app.mobile.api.apis.WorkspaceApi
+import app.mobile.api.apis.WorkspaceOwnershipApi
 import app.mobile.auth.SessionApi
 import app.mobile.ui.search.SearchViewModel
 import app.mobile.workspace.PendingInvite
@@ -24,7 +25,11 @@ class SearchViewModelTest {
         Dispatchers.setMain(StandardTestDispatcher(this.test.testScheduler))
         val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi<WorkspaceApi>(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns, tasks = tasks, closed = closed)
         workspaces.refresh()
-        val members = WorkspaceMembersRepository(SessionApi(workspaceApi), SessionApi(workspaceApi), tokens.signIns, scope, tasks, closed, conversations)
+        // No transfer of the workspace is made here.
+        val ownership = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(WorkspaceOwnershipApi::class.java)) { _, _, _ -> unused() } as WorkspaceOwnershipApi
+        val members = WorkspaceMembersRepository(
+            SessionApi(workspaceApi), SessionApi(workspaceApi), SessionApi(ownership), reauthentication(tokens, FakeSecurityServer(), ElapsedClock(), scope), tokens.signIns, scope, tasks, closed, conversations,
+        )
         val viewModel = SearchViewModel(search, workspaces, conversations, projects, members, closed, tokens.signIns)
         try {
             now()
