@@ -27,6 +27,7 @@ import {
   patchSwiftNullable,
   reportStale,
   schemaNodes,
+  typeAnyValues,
 } from './gen-mobile.mjs';
 
 describe('normalizeSpec', () => {
@@ -458,6 +459,142 @@ describe('checkNoAny (UL-815)', () => {
 
   it('accepts other methods and the word in a comment', () => {
     checkNoAny('A.kt', '     * Not kotlin.Any\n    suspend fun a(@Body body: Anyone): Answer\n');
+    checkNoAny('A.kt', '     * val a: kotlin.Any\n    // val b: kotlin.Any\n');
+  });
+
+  it('fails for a model property of Any, also nullable or inside another type (UL-1018)', () => {
+    for (const property of [
+      '    val after: kotlin.Any?,',
+      '    val `value`: kotlin.Any?,',
+      '    @Contextual val after: kotlin.Any,',
+      '    val after: kotlin.collections.Map<kotlin.String, kotlin.Any>? = null,',
+      '    value class Wrapper(val value: kotlin.Any) : Union',
+    ]) {
+      assert.throws(
+        () => checkNoAny('Entry.kt', `data class Entry (\n${property}\n)\n`),
+        /Entry\.kt: the property (after|value) is kotlin\.Any/,
+      );
+    }
+  });
+
+  it('accepts the helpers of an enum, which take Any (UL-1018)', () => {
+    checkNoAny(
+      'ErrorCode.kt',
+      '        fun encode(data: kotlin.Any?): kotlin.String? = if (data is ErrorCode) "$data" else null\n' +
+        '        fun decode(data: kotlin.Any?): ErrorCode? = data?.let {\n' +
+        '          val normalizedData = "$it".lowercase()\n',
+    );
+  });
+});
+
+describe('typeAnyValues (UL-1018)', () => {
+  const any = { $ref: '#/components/schemas/JsonValue' };
+  const anyMap = { type: 'object', additionalProperties: any };
+  const of = (/** @type {any} */ schema) => ({ components: { schemas: { Model: schema } } });
+
+  it('types an untyped property, list item and map value as JsonValue', () => {
+    const input = of({
+      type: 'object',
+      properties: {
+        untyped: {},
+        described: { description: 'Masked' },
+        list: { type: 'array', items: {} },
+        map: { type: 'object', additionalProperties: { description: 'x' } },
+        // Names that are also keywords of a schema.
+        type: {},
+        items: {},
+      },
+    });
+    const snapshot = structuredClone(input);
+    const out = typeAnyValues(input);
+    assert.deepEqual(out.components.schemas.Model.properties, {
+      untyped: any,
+      described: any,
+      list: { type: 'array', items: any },
+      map: anyMap,
+      type: any,
+      items: any,
+    });
+    assert.deepEqual(out.components.schemas.JsonValue, { description: 'Any JSON value.' });
+    assert.deepEqual(input, snapshot);
+    assert.deepEqual(typeAnyValues(out), out);
+  });
+
+  it('makes an object without declared fields a map of JsonValue', () => {
+    const out = typeAnyValues(
+      of({
+        type: 'object',
+        required: ['details'],
+        properties: {
+          details: { type: 'object', properties: {} },
+          bare: { type: 'object' },
+          list: { type: 'array', items: { type: 'object', properties: {} } },
+        },
+      }),
+    );
+    assert.deepEqual(out.components.schemas.Model, {
+      type: 'object',
+      required: ['details'],
+      properties: { details: anyMap, bare: anyMap, list: { type: 'array', items: anyMap } },
+    });
+  });
+
+  it('keeps nullable, so a request with it is not lost unnoticed', () => {
+    const out = typeAnyValues(of({ type: 'object', properties: { a: { nullable: true } } }));
+    assert.deepEqual(out.components.schemas.Model.properties.a, { ...any, nullable: true });
+  });
+
+  it('leaves typed, composed and enum schemas and bodies themselves alone', () => {
+    const other = { $ref: '#/components/schemas/Other' };
+    const input = {
+      paths: {
+        '/a': {
+          post: {
+            requestBody: { content: { 'application/json': { schema: {} } } },
+            responses: { 200: { content: { 'application/json': { schema: {} } } } },
+          },
+        },
+      },
+      ...of({
+        type: 'object',
+        properties: {
+          string: { type: 'string' },
+          ref: other,
+          allOf: { allOf: [other] },
+          composed: { type: 'object', allOf: [other] },
+          oneOf: { oneOf: [other] },
+          anyOf: { anyOf: [other] },
+          enum: { enum: ['a'] },
+          map: { type: 'object', additionalProperties: { type: 'string' } },
+          fields: { type: 'object', properties: { a: { type: 'string' } } },
+        },
+      }),
+    };
+    assert.deepEqual(typeAnyValues(input), input);
+  });
+
+  it('leaves no value of the pinned document without a type', () => {
+    const pinned = JSON.parse(
+      readFileSync(new URL('../openapi/openapi.json', import.meta.url), 'utf8'),
+    );
+    const out = typeAnyValues(dropEmptyAnswers(flattenListParameters(normalizeSpec(pinned))));
+    const shapes = ['$ref', 'allOf', 'anyOf', 'enum', 'items', 'not', 'oneOf', 'properties', 'type'];
+    const left = [...schemaNodes(out)]
+      .flatMap((node) => [
+        ...Object.values(node.properties ?? {}),
+        node.items,
+        node.additionalProperties,
+      ])
+      .filter(
+        (value) =>
+          typeof value === 'object' &&
+          (!shapes.some((keyword) => keyword in value) ||
+            (value.type === 'object' &&
+              !value.additionalProperties &&
+              Object.keys(value.properties ?? {}).length === 0 &&
+              !['$ref', 'allOf', 'anyOf', 'oneOf', 'required'].some((key) => key in value))),
+      );
+    assert.deepEqual(left, []);
   });
 });
 
