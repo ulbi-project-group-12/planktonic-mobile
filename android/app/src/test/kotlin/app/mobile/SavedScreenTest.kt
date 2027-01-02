@@ -1,5 +1,6 @@
 package app.mobile
 
+import androidx.compose.ui.test.assert
 import android.app.Application
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
@@ -137,6 +138,8 @@ class SavedScreenTest {
         described("Loading saved messages").assertIsDisplayed()
         state = SavedListState("team", failed = true)
         compose.onNodeWithText("Couldn't load saved messages.").assertIsDisplayed()
+        // The rows may have gone with it (UL-1122).
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)).assertExists()
         compose.onNodeWithText("Try again").performClick()
         described("Loading saved messages").assertDoesNotExist()
         state = SavedListState("team", emptyList())

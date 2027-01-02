@@ -2126,6 +2126,71 @@ class GroupConversationsTest {
         return viewModel
     }
 
+    /** What was missed is unknown: the people are read again, and go when that fails or takes too long (UL-1122). */
+    @Test
+    fun whoIsInTheGroupIsReadAgainAtAConnect() = runTest {
+        inTheGroup()
+        groupAnswers()
+        val viewModel = shownInfo()
+        val people = { viewModel.state.value.let { state -> state.participants?.map { it.name } to state.loadFailed } }
+        fun connect() = conversations.connected(backgroundScope, "team")
+        assertEquals(listOf("Ada") to false, people())
+        conversations.disconnected()
+        var answer = CompletableDeferred<Unit>()
+        channelsApi.byId = { answer.await(); ChannelGetById200Response(null, false, "", it, "", null, "GROUP", groupParticipants = listOf(peer("Ada"), peer("Eve"))) }
+        connect()
+        runCurrent()
+        advanceTimeBy(1_999)
+        runCurrent()
+        assertEquals(listOf("Ada") to false, people())
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(null to false, people())
+        answer.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("Ada", "Eve") to false, people())
+        // An answer from before the next connect says nothing.
+        answer = CompletableDeferred()
+        val old = answer
+        viewModel.reload(groupId)
+        runCurrent()
+        channelsApi.byId = { throw httpError(500) }
+        connect()
+        old.complete(Unit)
+        runCurrent()
+        assertEquals(null to true, people())
+        groupAnswers()
+        viewModel.reload(groupId)
+        runCurrent()
+        assertEquals(listOf("Ada") to false, people())
+        // A good answer ends the time.
+        connect()
+        runCurrent()
+        advanceTimeBy(6_000)
+        runCurrent()
+        assertEquals(listOf("Ada") to false, people())
+        // Nobody looks: nothing is asked, what is on its way is worth nothing, and the next look asks.
+        answer = CompletableDeferred()
+        channelsApi.byId = { answer.await(); ChannelGetById200Response(null, false, "", it, "", null, "GROUP", groupParticipants = listOf(peer("Eve"))) }
+        viewModel.reload(groupId)
+        runCurrent()
+        viewModel.stopWatchingUnsent()
+        connect()
+        answer.complete(Unit)
+        groupAnswers()
+        runCurrent()
+        assertEquals(null to false, people())
+        viewModel.watchUnsent(groupId)
+        runCurrent()
+        assertEquals(listOf("Ada") to false, people())
+        // Without a connection the same failure takes them.
+        conversations.disconnected()
+        channelsApi.byId = { throw IOException() }
+        viewModel.reload(groupId)
+        runCurrent()
+        assertEquals(null to true, people())
+    }
+
     /** UL-989. Each thing has a name: the question of the dialog is about those that were there. */
     @Test
     fun whatIsWrittenInThreadsIsUnsentToo() = runTest {

@@ -116,7 +116,7 @@ class TasksProcess(
 
     /** The shell shows the task it was asked to open, and the word of a made one; false when there is none to open. */
     fun shell(viewModel: TasksViewModel = this.viewModel): Boolean {
-        viewModel.madeTaskShown()
+        if (viewModel.madeTask.value != null) viewModel.madeTaskShown()
         return viewModel.openedTask.value?.let(viewModel::takeOpenedTask) == true
     }
 

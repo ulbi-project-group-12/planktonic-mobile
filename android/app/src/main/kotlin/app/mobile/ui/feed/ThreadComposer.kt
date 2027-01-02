@@ -412,7 +412,7 @@ class ThreadComposer internal constructor(
             return
         }
         val isRefusal = !isUnclear && status in REFUSALS
-        // The key was used for another text, the root is a reply itself, or it is deleted.
+        // The key was used for another text, the root is a reply itself, or the channel has no such message. A deleted root still takes replies.
         val isFinal = status == 409 || status == 404 && refusal?.code == "message.not_found"
         writeUnsent { all ->
             all.map {
@@ -453,6 +453,8 @@ class ThreadComposer internal constructor(
     private suspend fun noteRefusal(refusal: UploadApiException?, place: Any, ofReply: Boolean, isRead: Boolean) {
         if (refusal == null) return
         val isOfChannel = if (isRead) refusal.isChannelRefusal else refusal.status == 404 && refusal.code == CHANNEL_NOT_FOUND
+        // A reply tells of itself alone.
+        if (!ofReply && refusal.status == 404 && refusal.code == "message.not_found") messages.noteMissing(rootId, signIn)
         // The thread goes with it.
         if (isOfChannel) return messages.noteRefused(channelId, ChannelAsk.Press, signIn)
         if (place != place()) return

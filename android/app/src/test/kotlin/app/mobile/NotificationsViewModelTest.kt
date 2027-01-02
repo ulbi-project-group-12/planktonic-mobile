@@ -78,6 +78,31 @@ class NotificationsViewModelTest {
         assertEquals(listOf("team backend at 7"), screens.opened)
     }
 
+    /** Whoever taps a row that leads nowhere is done with the one before it, also when that has failed. The check mark and "Read all" say nothing of where to go. */
+    @Test
+    fun `a tap on a row that leads nowhere ends the lookup of another`() = notificationScreens { screens ->
+        add(ServerNotification(5, "general", isDeleted = true), ServerNotification(6, "general", isDeleted = true), screens = screens)
+        held += "look"
+        screens.tap(1)
+        screens.model.markRead(screens.row(6))
+        now()
+        assertEquals("still looked up", screens.row(1).id, screens.model.opening.value?.id)
+        screens.tap(5)
+        assertNull(screens.model.opening.value)
+        release("look")
+        later(60_000)
+        assertTrue("${screens.opened}", screens.opened.isEmpty())
+        assertFalse(screens.row(5).isUnread)
+
+        fail("look", httpError(500))
+        screens.tap(1)
+        screens.model.readAll()
+        now()
+        assertTrue(screens.model.opening.value!!.hasFailed)
+        screens.tap(5)
+        assertNull("nothing is left to try again", screens.model.opening.value)
+    }
+
     @Test
     fun `the answer for an earlier tap leaves the later one waiting`() = notificationScreens { screens ->
         held += "look"
@@ -141,6 +166,42 @@ class NotificationsViewModelTest {
         assertEquals("the server is asked once more", 2, count("notifications"))
     }
 
+    /** The thread outlives the message that began it. */
+    @Test
+    fun `a message found deleted takes its mentions and not its thread`() = notificationScreens { screens ->
+        add(ServerNotification(5, "general"), ServerNotification(6, "general", root = idOf("notified:5")), screens = screens)
+        notifications.all.replaceAll { if (it.n == 5) it.copy(isDeleted = true) else it }
+        held += "notifications"
+        screens.tap(5)
+        assertEquals(listOf("mention in general", "mention hidden"), told()!!.take(2))
+    }
+
+    /** Of a mention in a thread the message itself, which the row does not lead to. */
+    @Test
+    fun `what another part of the app finds gone goes here too`() = notificationScreens { screens ->
+        add(ServerNotification(5, "general", root = idOf("the root")), screens = screens)
+        held += "notifications"
+        messages.noteMissing("${idOf("notified:5")}".uppercase(), signIn + 1)
+        now()
+        assertEquals("heard by another sign-in", "mention in general", told()!![0])
+        messages.noteMissing("${idOf("notified:5")}".uppercase(), signIn)
+        now()
+        assertEquals("mention hidden", told()!![0])
+    }
+
+    /** A row of a deleted reply leads nowhere, and goes with the message that began the thread all the same. */
+    @Test
+    fun `a deleted reply goes with the root of its thread`() = notificationScreens { screens ->
+        add(ServerNotification(5, "general", root = idOf("the root"), isDeleted = true), ServerNotification(6, "general", root = idOf("another root"), isDeleted = true), screens = screens)
+        held += "notifications"
+        assertEquals(listOf("mention deleted", "mention deleted"), told()!!.take(2))
+        messages.noteMissing("${idOf("the root")}".uppercase(), signIn)
+        now()
+        assertEquals(listOf("mention deleted", "mention hidden"), told()!!.take(2))
+        screens.tap(6)
+        assertTrue("it leads nowhere", screens.opened.isEmpty())
+    }
+
     @Test
     fun `a message deleted meanwhile is told as that`() = notificationScreens { screens ->
         notifications.all[0] = notifications.all[0].copy(isDeleted = true)
@@ -199,6 +260,33 @@ class NotificationsViewModelTest {
         assertEquals("task hidden", told()!![1])
         assertEquals("task hidden", told()!![2])
         assertEquals("one read for both losses", before + 1, count("notifications"))
+    }
+
+    /** UL-1122 */
+    @Test
+    fun `all rows of a task go when one of them, or its card, finds it gone`() {
+        for (how in listOf("tap", "card")) notificationScreens { screens ->
+            add(ServerNotification(5, task = "WEB-7"), ServerNotification(6, task = "WEB-7"), ServerNotification(7, task = "WEB-2"), screens = screens)
+            held += "notifications"
+            val before = count("notifications")
+            if (how == "tap") screens.tap(5) else screens.tab.showCard(app.mobile.tasks.TaskRoute.of("WEB", "WEB-7"))
+            now()
+            assertEquals(how, listOf("WEB-2", "task hidden", "task hidden", "WEB-1"), told()!!.take(4))
+            assertEquals(how, listOf(null, null), screens.model.list.value.rows!!.subList(1, 3).map { it.target })
+            assertEquals("one read for both", before + 1, count("notifications"))
+            // Only an answer that was asked for after it says more.
+            release("notifications")
+            assertEquals(how, "WEB-7", told()!![1])
+        }
+    }
+
+    @Test
+    fun `all rows of a message go when one of them finds it gone`() = notificationScreens { screens ->
+        add(ServerNotification(5, "general", type = "thread_replies"), ServerNotification(6, "general", root = idOf("notified:5")), ServerNotification(7, "general"), screens = screens)
+        notifications.gone += idOf("notified:5")
+        held += "notifications"
+        screens.tap(6)
+        assertEquals(listOf("mention in general", "mention hidden", "RepliesHidden"), told()!!.take(3))
     }
 
     @Test

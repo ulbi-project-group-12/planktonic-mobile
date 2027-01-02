@@ -96,25 +96,25 @@ class NotificationsViewModel @Inject constructor(
 
     /**
      * The server says first whether the reader may still see it, and where it is. One is looked up at a time: a second tap on the same row does nothing, and
-     * another row takes its place. An answer that comes after the user went elsewhere opens and says nothing.
+     * another row takes its place, also one that leads nowhere. An answer that comes after the user went elsewhere opens and says nothing.
      *
      * It is read from the tap on, whatever becomes of the opening, as on the web; the opening does not wait for that.
      */
     fun open(row: NotificationRow, openTask: OpenTask) {
         center.markRead(row.id)
-        val target = row.target ?: return
         val signIn = signIns.current ?: return
         val isOut = looking?.isActive == true && openings.isNewest(wish)
         if (isOut && openingState.value?.id == row.id) return
         forget()
+        val target = row.target ?: return
         val asked = openings.ask()
         wish = asked
         openingState.value = NotificationOpening(row.id)
         looking = viewModelScope.launch {
             val isWanted = { signIns.current == signIn && openings.isNewest(asked) }
             val isDone = when (target) {
-                is NotificationTarget.Message -> openMessage(row, target, signIn, asked, isWanted)
-                is NotificationTarget.Task -> openTask(row, target, signIn, asked, isWanted, openTask)
+                is NotificationTarget.Message -> openMessage(target, signIn, asked, isWanted)
+                is NotificationTarget.Task -> openTask(target, signIn, asked, isWanted, openTask)
             }
             // Opened, lost, or not wanted any more.
             openingState.value = if (isDone || !isWanted()) null else NotificationOpening(row.id, hasFailed = true)
@@ -122,17 +122,17 @@ class NotificationsViewModel @Inject constructor(
     }
 
     /** False when it can be tried again. */
-    private suspend fun openMessage(row: NotificationRow, target: NotificationTarget.Message, signIn: Int, asked: Int, isWanted: () -> Boolean): Boolean {
+    private suspend fun openMessage(target: NotificationTarget.Message, signIn: Int, asked: Int, isWanted: () -> Boolean): Boolean {
         val answer = withTimeoutOrNull(SINGLE_SHOT_TIMEOUT_MS) { forwards.find(signIn, ForwardedOriginal(target.messageId, target.channelId, body = "", createdAt = 0)) }
         if (signIns.current != signIn) return true
         val found = (answer as? FoundMessage.Here)?.row
         // Whoever went elsewhere meanwhile finds the row so later. The message that began a thread may be deleted, and the thread is there.
-        if (answer == FoundMessage.Gone || (found?.deleted == true && !target.isThread)) {
-            center.lose(row)
+        if (found?.deleted == true && !target.isThread) {
+            center.noteDeleted(target.messageId)
             return true
         }
-        // The centre has heard it as any refusal of a channel, and has turned all rows of that.
-        if (answer == FoundMessage.Refused) return true
+        // The centre has heard it as any refusal of a message or a channel, and has turned all rows of that.
+        if (answer == FoundMessage.Gone || answer == FoundMessage.Refused) return true
         val seq = found?.seq ?: return false
         val workspaceId = stored(target.slug) ?: return false
         if (!isWanted()) return true
@@ -144,14 +144,12 @@ class NotificationsViewModel @Inject constructor(
         }
     }
 
-    private suspend fun openTask(row: NotificationRow, target: NotificationTarget.Task, signIn: Int, asked: Int, isWanted: () -> Boolean, open: OpenTask): Boolean {
+    private suspend fun openTask(target: NotificationTarget.Task, signIn: Int, asked: Int, isWanted: () -> Boolean, open: OpenTask): Boolean {
         val route = TaskRoute.of(target.projectKey, target.taskKey)
         val sight = withTimeoutOrNull(SINGLE_SHOT_TIMEOUT_MS) { tasks.find(signIn, target.slug, route) }
         if (signIns.current != signIn) return true
-        if (sight == TaskSight.GONE) {
-            center.lose(row)
-            return true
-        }
+        // The same.
+        if (sight == TaskSight.GONE) return true
         if (sight != TaskSight.OPEN || stored(target.slug) == null) return false
         if (!isWanted()) return true
         return try {

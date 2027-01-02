@@ -1,7 +1,7 @@
 package app.mobile
 
-import app.mobile.notifications.NotificationCenter
 import app.mobile.realtime.ConnectionState
+import app.mobile.realtime.UnconfirmedRows
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -300,14 +300,14 @@ class NotificationCenterTest {
         held += "notifications"
         connect()
         assertEquals(everything, told())
-        later(NotificationCenter.CONFIRM_MS - 1)
+        later(UnconfirmedRows.LIMIT_MS - 1)
         assertEquals(everything, told())
         later(1)
         assertNull(told())
         assertTrue(state.loading)
         release("notifications")
         assertEquals(everything, told())
-        later(NotificationCenter.CONFIRM_MS)
+        later(UnconfirmedRows.LIMIT_MS)
         assertEquals("and the new ones stay", everything, told())
     }
 
@@ -333,7 +333,7 @@ class NotificationCenterTest {
         connect()
         held += "notifications older"
         center.loadOlder()
-        later(NotificationCenter.CONFIRM_MS)
+        later(UnconfirmedRows.LIMIT_MS)
         assertNull(told())
         release("notifications older")
         assertNull("not without the newest", told())
@@ -355,7 +355,7 @@ class NotificationCenterTest {
         now()
         center.open()
         val before = count("notifications")
-        later(NotificationCenter.CONFIRM_MS - 1)
+        later(UnconfirmedRows.LIMIT_MS - 1)
         assertEquals(before, count("notifications"))
         later(1)
         assertEquals(before + 1, count("notifications"))

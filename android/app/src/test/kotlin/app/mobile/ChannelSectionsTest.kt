@@ -1,5 +1,16 @@
 package app.mobile
 
+import app.mobile.ui.chats.showing
+import app.mobile.ui.chats.ChatsList
+import app.mobile.realtime.ListTrust
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasProgressBarRangeInfo
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.SemanticsProperties
 import android.app.Application
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertHeightIsAtLeast
@@ -128,6 +139,53 @@ class ChannelSectionsTest {
 
         chats = chats.copy(refreshing = false, syncFailed = true)
         compose.onNodeWithText("No channels yet.").assertDoesNotExist()
+    }
+
+    /** UL-1122: what a connect could not confirm does not show, which is not "no chats". */
+    @Test
+    fun aListThatIsHiddenSaysSoOnceAndCanBeAskedForAgain() {
+        var asked = 0
+        var chats by mutableStateOf(ChatsUi(emptyList(), refreshing = true, isHidden = true, onRefresh = { asked++ }))
+        compose.setContent { ChannelListPane(chats, null, {}) }
+        val empty = RuntimeEnvironment.getApplication().getString(app.mobile.R.string.chats_empty)
+        compose.onNodeWithText("Try again").assertDoesNotExist()
+        compose.onNodeWithText(empty).assertDoesNotExist()
+
+        chats = chats.copy(refreshing = false, syncFailed = true)
+        compose.onNodeWithText("Could not update the list. Pull down to try again.").assertIsDisplayed().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
+        compose.onNodeWithText(empty).assertDoesNotExist()
+        compose.onNodeWithText("Try again").performClick()
+        assertEquals(1, asked)
+
+        chats = chats.copy(syncFailed = false, isHidden = false)
+        compose.onNodeWithText(empty).assertIsDisplayed()
+    }
+
+    /** UL-1122: each state of a list that a connect has hidden, as the shell shows it. */
+    @Test
+    fun aHiddenListIsAwaitedOrFailedAndAPullAsksForIt() {
+        var asked = 0
+        var list by mutableStateOf<ChatsList?>(ChatsList(emptyList(), emptyList(), "team", trust = ListTrust.AWAITED))
+        compose.setContent { ChannelListPane(ChatsUi(emptyList(), onRefresh = { asked++ }).showing(list), null, {}) }
+        val empty = RuntimeEnvironment.getApplication().getString(app.mobile.R.string.chats_empty)
+        val spinner = hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)
+        compose.onNode(spinner).assertIsDisplayed()
+        compose.onNodeWithText(empty).assertDoesNotExist()
+        compose.onNodeWithText("Try again").assertDoesNotExist()
+        compose.onNode(hasScrollAction()).performTouchInput { swipeDown() }
+        compose.waitForIdle()
+        assertEquals("a pull asks while it is awaited", 1, asked)
+
+        list = list!!.copy(trust = ListTrust.FAILED)
+        compose.onNode(spinner).assertDoesNotExist()
+        compose.onNodeWithText("Could not update the list. Pull down to try again.").assertIsDisplayed()
+        compose.onNodeWithText(empty).assertDoesNotExist()
+        compose.onNodeWithText("Try again").performClick()
+        assertEquals(2, asked)
+
+        list = list!!.copy(trust = ListTrust.SHOWN)
+        compose.onNodeWithText("Try again").assertDoesNotExist()
+        compose.onNodeWithText(empty).assertIsDisplayed()
     }
 
     @Test

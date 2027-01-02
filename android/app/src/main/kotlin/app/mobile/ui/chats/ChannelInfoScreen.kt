@@ -322,7 +322,7 @@ private fun LazyListScope.participants(state: ChannelInfoState, onRetry: () -> U
     if (state.loadFailed) {
         item(key = "failed") {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                Text(stringResource(R.string.group_participants_failed), color = MaterialTheme.colorScheme.error)
+                Text(stringResource(R.string.group_participants_failed), color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
             }
         }

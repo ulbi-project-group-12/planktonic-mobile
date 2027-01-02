@@ -512,6 +512,22 @@ class TaskFromMessageTest {
         }
     }
 
+    /** The project closed before the word of the task came on screen: nobody was told, so what was typed waits. */
+    @Test
+    fun aWordThatWentUnseenIsNotTakenForSeen() = runTest {
+        val process = opened(process())
+        press(process)
+        process.tasks.projectRemoved("team", "WEB")
+        runCurrent()
+        assertNull(process.viewModel.madeTask.value)
+        val kept = process.savedText()
+        assertTrue(kept, "Fix it" in kept)
+        process.viewModel.madeTaskShown()
+        runCurrent()
+        assertEquals(kept, process.savedText())
+        process.end()
+    }
+
     /** The list of the project does not answer: that is not waited for. */
     @Test
     fun aMessageThatIsGoneIsSaidAtOnce() = runTest {

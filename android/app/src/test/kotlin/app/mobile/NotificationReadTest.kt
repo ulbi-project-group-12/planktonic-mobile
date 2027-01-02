@@ -847,8 +847,11 @@ class NotificationReadTest {
         notifications.clock = { createdAt(8) }
         comes(6)
         later(GATHER_MS)
+        val asked = count("notifications")
         held += "notifications"
         told.forEach { it() }
+        later(GATHER_MS)
+        assertEquals(asked + 1, count("notifications"))
         assertEquals(listOf(6), unreadRows())
         release("notifications")
         assertEquals(listOf(6), unreadRows())

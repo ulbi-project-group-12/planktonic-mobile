@@ -81,8 +81,13 @@ data class NotificationRow(
     val target: NotificationTarget? = null,
     /** Null when it names nothing. */
     val place: NotificationPlace? = null,
+    /** What it names in that place, which can be gone alone. */
+    val taskKey: String? = null,
+    val messageId: String? = null,
+    /** The message that began the thread of [messageId], also when the row leads nowhere. */
+    val rootId: String? = null,
 ) {
-    val hidden: NotificationRow get() = copy(text = text.hidden, target = null, place = null)
+    val hidden: NotificationRow get() = copy(text = text.hidden, target = null, place = null, taskKey = null, messageId = null, rootId = null)
 }
 
 /** The one place that reads the wire: each type with the fields it needs, and [NotificationText.Other] for all else, so that no row fails its page. */
@@ -110,7 +115,7 @@ private fun mention(item: NotificationList200ResponseItemsInner, row: Notificati
     val fits = item.entityType == MESSAGE && !message.deleted && item.id("messageId") == message.id && item.entityId.isId(message.id) &&
         item.id("channelId") == message.channelId && item.id("parentId") == message.parentId
     val target = NotificationTarget.Message(message.channel.workspaceSlug, "${message.channelId}", "${message.parentId ?: message.id}", isThread = message.parentId != null)
-    return row.copy(text = text, target = target.takeIf { fits }, place = place)
+    return row.copy(text = text, target = target.takeIf { fits }, place = place, messageId = "${message.id}", rootId = message.parentId?.toString())
 }
 
 /** [NotificationList200ResponseItemsInner.message] is the one that began the thread. Deleted, it keeps its thread. */
@@ -123,6 +128,7 @@ private fun replies(item: NotificationList200ResponseItemsInner, row: Notificati
         text = if (place?.isOfProject == false) NotificationText.RepliesInDirect(count) else NotificationText.RepliesInChannel(count, message.channel.name.orEmpty()),
         target = NotificationTarget.Message(message.channel.workspaceSlug, "${message.channelId}", "${message.id}", isThread = true).takeIf { fits },
         place = place,
+        messageId = "${message.id}",
     )
 }
 
@@ -138,6 +144,7 @@ private fun task(item: NotificationList200ResponseItemsInner, row: NotificationR
         text = text,
         target = NotificationTarget.Task(task.workspaceSlug, task.projectKey, task.key).takeIf { item.entityType == "TASK" && item.entityId.isId(task.id) },
         place = NotificationPlace(task.workspaceSlug, projectKey = task.projectKey),
+        taskKey = task.key,
     )
 }
 

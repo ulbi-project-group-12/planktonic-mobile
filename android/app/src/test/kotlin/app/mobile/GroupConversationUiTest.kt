@@ -88,6 +88,12 @@ class GroupConversationUiTest {
     private val checkbox = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox)
 
     @Test
+    fun peopleWhoCouldNotBeReadAreToldOf() {
+        compose.setContent { ChannelInfoScreen(ChannelInfoState("g", slug = "team", loadFailed = true), onBack = {}, onRetry = {}, onLeave = {}) }
+        compose.onNodeWithText("Could not load the participants.").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
+    }
+
+    @Test
     fun peopleAreCheckboxesAndTheButtonSaysWhatItWillDo() {
         val state = mutableStateOf(NewMessageState.Ready(listOf(Member("a", "Ada"), Member("b", "Alan"))))
         compose.setContent {

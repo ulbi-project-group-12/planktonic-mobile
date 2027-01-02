@@ -148,6 +148,16 @@ class RealtimeSync @Inject constructor(
     @Volatile
     private var currentUserId: String? = null
 
+    /** The workspace on screen, as Room said last. */
+    @Volatile
+    private var shownSlug: String? = null
+
+    /** The connection has begun with the workspace [slug] on screen, null while nobody knows which. */
+    private class Begun(val slug: String?)
+
+    /** That of this connection, see [beginConnect]. */
+    private val begun = MutableStateFlow<Begun?>(null)
+
     /** Whether the connection is up and its catch-up over; it never is in the background or without a network. */
     private val connected = MutableStateFlow(false)
 
@@ -204,6 +214,9 @@ class RealtimeSync @Inject constructor(
         scope.launch {
             keepCollecting {
                 workspaces.current.collectLatest { workspace ->
+                    shownSlug = workspace?.slug
+                    // The catch-up may be past its list by now.
+                    if (workspace != null && noteOpened(workspace.slug)) askForList()
                     presence?.open(workspace?.slug)
                     pins?.openWorkspace(workspace?.slug)
                     saved?.openWorkspace(workspace?.slug)
@@ -425,10 +438,26 @@ class RealtimeSync @Inject constructor(
         if (state != ConnectionState.CONNECTED) missed.value = null
         // Not before the catch-up is over: its lists say who left the workspace. And before [noteRecovery] sees the connection.
         if (state == ConnectionState.CONNECTED) presence?.connected() else presence?.disconnected()
-        if (state == ConnectionState.CONNECTED) pins?.connected() else pins?.disconnected()
-        if (state == ConnectionState.CONNECTED) saved?.connected() else saved?.disconnected()
-        if (state == ConnectionState.CONNECTED) mentions?.connected() else mentions?.disconnected()
-        if (state == ConnectionState.CONNECTED) notifications?.connected() else notifications?.disconnected()
+        when (state) {
+            // The connect itself: the time of the rows of before runs from here, whatever the catch-up waits for (UL-1122). None of these reads needs it.
+            ConnectionState.SYNCING -> {
+                pins?.connected()
+                saved?.connected()
+                mentions?.connected()
+                notifications?.connected()
+                beginConnect(shownSlug)
+            }
+            ConnectionState.CONNECTED -> Unit
+            else -> {
+                begun.value = null
+                pins?.disconnected()
+                saved?.disconnected()
+                mentions?.disconnected()
+                notifications?.disconnected()
+                conversations.disconnected()
+                tasks?.disconnected()
+            }
+        }
         connected.value = state == ConnectionState.CONNECTED
         listsServed.value = state == ConnectionState.CONNECTED
     }
@@ -451,7 +480,8 @@ class RealtimeSync @Inject constructor(
         var slug: String? = null
         step { slug = readListOfConnect() }
         val missesList = (answeredReads.value[slug] ?: 0) <= before
-        step { currentSlug()?.let { tasks?.refresh(it) } }
+        // Another workspace may have been opened meanwhile.
+        step { currentSlug()?.takeIf { it != slug }?.let { tasks?.refresh(it) } }
         listsServed.value = true
         // Also when that list could not be read.
         lostChannels.noteConnected()
@@ -466,13 +496,36 @@ class RealtimeSync @Inject constructor(
         val slug = try {
             currentSlug()
         } catch (error: Exception) {
+            if (error !is CancellationException && begun.value == null) beginConnect(null)
             // Room could not say which list it is: the reload asks again, with a pause.
             askForList()
             throw error
-        } ?: return null
+        }
+        // Another workspace may have been opened since: its chats wait for the read below.
+        val now = begun.value
+        if (now == null) beginConnect(slug) else if (slug != null && slug != now.slug) tasks?.refresh(slug)
+        if (slug == null) return null
         coverRequests(listRequests.value)
         readList(slug)
         return slug
+    }
+
+    /** What the lists of the workspace [shown] and of the others have is from before this connect (UL-1122). The tasks are read beside the chats, which may take longer than the rows may wait. */
+    private fun beginConnect(shown: String?) {
+        begun.value = Begun(shown)
+        conversations.connected(scope, shown)
+        tasks?.connected()
+        // It may have become known while this began.
+        if (shown != null) tasks?.refresh(shown) else shownSlug?.let(::noteOpened)
+    }
+
+    /** Nobody knew at the connect that [slug] is on screen, which is said once: its rows have what is left of the time since then. */
+    private fun noteOpened(slug: String): Boolean {
+        val now = begun.value
+        if (now == null || now.slug != null || !begun.compareAndSet(now, Begun(slug))) return false
+        conversations.opened(slug)
+        tasks?.refresh(slug)
+        return true
     }
 
     /** An event belongs to the account of its connection, and may still be in hand when that changes. */

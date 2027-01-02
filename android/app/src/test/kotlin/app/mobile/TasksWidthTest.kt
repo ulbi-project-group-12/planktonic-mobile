@@ -1,5 +1,14 @@
 package app.mobile
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.SemanticsProperties
 import android.app.Application
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.CompositionLocalProvider
@@ -182,6 +191,42 @@ class TasksWidthTest {
         val spinners = compose.onAllNodes(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate), useUnmergedTree = true).fetchSemanticsNodes()
         assertEquals(0, spinners.size)
     }
+    /** UL-1122: what a connect has hidden may wait for long. */
+    @Test
+    @Config(sdk = [36], application = Application::class, qualifiers = "w360dp-h740dp-mdpi")
+    fun aPullAsksWhileTheProjectsAreAwaited() {
+        var asked = 0
+        var state by mutableStateOf(TasksUiState(projects = null))
+        compose.setContent {
+            AppTheme {
+                TasksListDetail(
+                    rememberNavBackStack(TaskListKey),
+                    state,
+                    OffsetDateTime.now(),
+                    ConnectionState.CONNECTED,
+                    currentWindowAdaptiveInfo(),
+                    onPickProject = {},
+                    onRefresh = { asked++ },
+                    onNewTask = {},
+                    card = { _, _, _ -> },
+                )
+            }
+        }
+        compose.onNode(hasScrollAction()).performTouchInput { swipeDown() }
+        compose.waitForIdle()
+        assertEquals(1, asked)
+        // A pull of shown projects is no pull of what is hidden later.
+        state = TasksUiState(projects = emptyList())
+        compose.waitForIdle()
+        compose.onNode(hasScrollAction()).performTouchInput { swipeDown() }
+        compose.waitForIdle()
+        state = TasksUiState(projects = null)
+        compose.waitForIdle()
+        compose.onNode(hasScrollAction()).performTouchInput { swipeDown() }
+        compose.waitForIdle()
+        assertEquals(3, asked)
+    }
+
     @Test
     @Config(sdk = [36], application = Application::class, qualifiers = "w360dp-h740dp-mdpi")
     fun aFailedProjectListShowsAnErrorAndRetry() {
@@ -203,7 +248,7 @@ class TasksWidthTest {
         }
         compose.waitForIdle()
 
-        compose.onNodeWithText("Couldn’t load the projects").assertExists()
+        compose.onNodeWithText("Couldn’t load the projects").assertExists().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
         compose.onNodeWithText("Try again").performClick()
         assertEquals(1, retries)
     }

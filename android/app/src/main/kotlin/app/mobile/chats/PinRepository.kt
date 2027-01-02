@@ -10,6 +10,7 @@ import app.mobile.auth.SignOutHook
 import app.mobile.data.local.MessageEntity
 import app.mobile.di.ApplicationScope
 import app.mobile.files.UploadApiException
+import app.mobile.realtime.UnconfirmedRows
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -82,7 +83,7 @@ fun List<ChannelPin>.withoutPin(messageId: String): List<ChannelPin> = filterNot
  * decides, by the moments of [ReactionLedger], which the feed's own reads share. A 403 or 404 closes the whole channel at
  * once (UL-1077), whatever has become of the read or the press by then. While it is closed the list is not asked for; it is
  * read once when the channel opens, unless it was refused too often ([ClosedChannels.mayAsk]). No other read is repeated by
- * itself but the one in [recovered].
+ * itself but the one in [recovered]. After a connect the rows go by [UnconfirmedRows].
  */
 @Singleton
 class PinRepository @Inject constructor(
@@ -153,6 +154,10 @@ class PinRepository @Inject constructor(
     private val heard = LinkedHashMap<String, Heard>()
     private val copies = LinkedHashMap<String, MessageEntity>()
     private val writes = mutableMapOf<String, Write>()
+    private val unconfirmed = UnconfirmedRows { isDue ->
+        // Without a read on its way the reader can ask themselves.
+        synchronized(lock) { if (isDue()) show { it.copy(pins = null, failed = it.failed || reading == null) } }
+    }
 
     init {
         scope.launch { messages.answers.collect(::applyCopy) }
@@ -243,11 +248,12 @@ class PinRepository @Inject constructor(
     /** The workspace on screen. */
     fun openWorkspace(slug: String?): Unit = synchronized(lock) { this.slug = slug }
 
-    /** The catch-up of a connect is over. Events were missed before it, so an answer asked for earlier may lack them. */
+    /** A connect, before its catch-up. Events were missed before it, so an answer asked for earlier may lack them. */
     fun connected(): Unit = synchronized(lock) {
         isLive = true
         recoveredAt = 0
         reading = null
+        if (unconfirmed.connected(scope, hasRows = stateFlow.value?.pins != null, isShown)) show { it.copy(pins = null) }
         // The refusal of the one before counts all the same.
         want()
     }
@@ -318,6 +324,7 @@ class PinRepository @Inject constructor(
                 val pin = news.pin?.withNewest(pins.copyOf(messageId))?.withNewest(copies[messageId])
                 pins = if (pin == null) pins.withoutPin(messageId) else pins.withPin(pin)
             }
+            unconfirmed.settle()
             show { it.copy(pins = pins, failed = false) }
         }
         settleLost(reading)
@@ -334,7 +341,8 @@ class PinRepository @Inject constructor(
             hold(answer, signIn)
             if (!isCurrent) return
             this.reading = null
-            show { it.copy(failed = true) }
+            val isUnconfirmed = unconfirmed.failed(isLive)
+            show { it.copy(pins = it.pins.takeUnless { isUnconfirmed }, failed = true) }
             settleLost(reading)
             if (isWanted || (!isRefusal && recoveredAt > reading.at)) want()
         }
@@ -507,6 +515,7 @@ class PinRepository @Inject constructor(
         val failed = if (write.on) PinNotice.Kind.PIN_FAILED else PinNotice.Kind.UNPIN_FAILED
         val isUnclear = answer == null || answer.isUnclear
         if (answer?.isChannelRefusal == true) messages.noteRefused(write.channelId, ChannelAsk.Press, signIn)
+        if (status == 404 && code == "message.not_found") messages.noteMissing(write.messageId, signIn)
         synchronized(lock) {
             checkChannel()
             hold(answer, signIn)
@@ -559,8 +568,10 @@ class PinRepository @Inject constructor(
     /** Under [lock]. */
     private fun show(change: (PinsState) -> PinsState) {
         val id = channelId ?: return
-        stateFlow.value = stateFlow.value?.let(change)?.copy(
-            loading = reading != null || (isShown && isWanted && mayRead()),
+        val next = stateFlow.value?.let(change) ?: return
+        stateFlow.value = next.copy(
+            // During a pause nothing is on its way: without pins that is said.
+            loading = reading != null || (isShown && isWanted && mayRead() && (pauses.isEmpty() || next.pins != null || !next.failed)),
             changing = writes.values.filter { it.channelId == id && !it.isDone }.mapTo(mutableSetOf()) { it.messageId },
         )
     }
@@ -569,6 +580,7 @@ class PinRepository @Inject constructor(
     private fun empty() {
         visit += 1
         reading = null
+        unconfirmed.settle()
         isWanted = false
         recoveredAt = 0
         heard.clear()

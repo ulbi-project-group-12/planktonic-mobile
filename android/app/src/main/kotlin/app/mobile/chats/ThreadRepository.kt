@@ -196,7 +196,10 @@ class ThreadRepository @Inject constructor(
             messages.noteThread(thread.channelId, thread.rootId, page.root.thread, askedAt)
         }
 
-        override suspend fun noteNoMessage(thread: OpenThread) = signIns.boundOr(Unit, signIn) { messages.refuseThread(thread.channelId, thread.rootId) }
+        override suspend fun noteNoMessage(thread: OpenThread) = signIns.boundOr(Unit, signIn) {
+            messages.noteMissing(thread.rootId, signIn)
+            messages.refuseThread(thread.channelId, thread.rootId)
+        }
 
         override suspend fun noteRefused(thread: OpenThread) = messages.noteRefused(thread.channelId, ChannelAsk.thread(thread.rootId), signIn)
     }

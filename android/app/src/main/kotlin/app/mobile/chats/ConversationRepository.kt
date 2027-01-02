@@ -16,6 +16,8 @@ import app.mobile.data.local.ConversationDao
 import app.mobile.data.local.ConversationEntity
 import app.mobile.data.local.ConversationKind
 import app.mobile.data.local.CurrentUserDao
+import app.mobile.realtime.ListTrust
+import app.mobile.realtime.UnconfirmedLists
 import app.mobile.tasks.ProjectRepository
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.hearingWorkspace
@@ -26,6 +28,7 @@ import app.mobile.tasks.namesNoWorkspace
 import app.mobile.tasks.projectLossOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -43,6 +46,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
@@ -192,6 +196,40 @@ class ConversationRepository @Inject constructor(
     fun observe(slug: String): Flow<List<Conversation>> =
         dao.observe(slug).map { rows -> rows.map(::toConversation) }.distinctUntilChanged()
 
+    private val unconfirmed = UnconfirmedLists()
+
+    /** The connects so far, and whether one is up or being made up for. */
+    data class Connects(val count: Int = 0, val isLive: Boolean = true)
+
+    private val connectsState = MutableStateFlow(Connects())
+    val connects: StateFlow<Connects> = connectsState.asStateFlow()
+
+    /** A connect, before its reads, with the workspace [shown] on screen, or null until [opened] tells it. What was asked for before says nothing (UL-1122). */
+    fun connected(scope: CoroutineScope, shown: String?) {
+        val asked = listRequests
+        unconfirmed.connected(scope, shown, asked)
+        projects?.connected(scope, shown, asked)
+        connectsState.update { Connects(it.count + 1) }
+    }
+
+    fun opened(slug: String) {
+        unconfirmed.opened(slug)
+        projects?.opened(slug)
+    }
+
+    fun disconnected() {
+        unconfirmed.disconnected()
+        projects?.disconnected()
+        connectsState.update { it.copy(isLive = false) }
+    }
+
+    /** [rows] is all that is stored: whoever lists them asks [trust] first, and an open conversation is named all the same. */
+    data class StoredList(val rows: List<Conversation>, val trust: ListTrust)
+
+    /** Room is asked anew when they may show again: by then it has the new ones. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeList(slug: String): Flow<StoredList> = unconfirmed.of(slug).flatMapLatest { trust -> observe(slug).map { StoredList(it, trust) } }
+
     /** The projects whose channels the stored list of [slug] has, in this process: of any other nobody knows them yet. */
     fun observeReadProjects(slug: String): Flow<Set<String>> = readProjectsState.map { it[slug].orEmpty() }.distinctUntilChanged()
 
@@ -303,6 +341,18 @@ class ConversationRepository @Inject constructor(
     private suspend fun SignedIn.readList(slug: String, asked: Long, beside: CoroutineScope) {
         val refusalsAsked = closed.nextMoment()
         val (request, requestedAt) = unreadLock.withLock { ++listRequests to eventClock }
+        try {
+            readList(slug, asked, beside, refusalsAsked, request, requestedAt)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // Of a sign-in that is over it says nothing: the numbers go on, and its doubt is gone.
+            unconfirmed.failed(slug, request)
+            throw error
+        }
+    }
+
+    private suspend fun SignedIn.readList(slug: String, asked: Long, beside: CoroutineScope, refusalsAsked: Long, request: Long, requestedAt: Long) {
         // Whoever is in one of these lists is in the channel, whatever becomes of the other lists.
         val noted = removals.notes
         val load = currentCoroutineContext().job
@@ -459,6 +509,7 @@ class ConversationRepository @Inject constructor(
         (ids - stored.mapTo(mutableSetOf()) { it.id }).forEach { listings.merge(it.lowercase(), 1, Int::plus) }
 
         answeredRequests[slug] = request
+        unconfirmed.answered(slug, request)
         listAnswersState.update { it + (slug to ListAnswer(request, ids.mapTo(mutableSetOf(), String::lowercase))) }
         ledgers += merged
         for ((id, change) in changes) {
@@ -784,6 +835,7 @@ class ConversationRepository @Inject constructor(
             // Before anything that waits here: it would start from the last account's rows again.
             dao.clear()
         }
+        unconfirmed.clear()
     }
 
     /** The ledger of [channelId], seeded from Room when this process meets the channel first. */

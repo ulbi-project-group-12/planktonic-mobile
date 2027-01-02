@@ -329,12 +329,29 @@ class PinRepositoryTest {
         pins.reload(channel)
         connect()
         assertEquals(2, server.lists())
-        assertTrue(state!!.loading)
+        // Nothing is on its way: the reader sees that, and not a wait.
+        assertTrue(state!!.failed)
+        assertFalse(state!!.loading)
         later(19_000)
         assertEquals(2, server.lists())
         later(2_000)
         assertEquals(3, server.lists())
         assertEquals(listOf(2L, 1L), shown())
+    }
+
+    /** UL-1122: nothing is on its way, and the pins of before the connect go. */
+    @Test
+    fun pinsThatAreHiddenDuringAPauseSayThatTheyFailed() = pinWorld(before = { pinned(1) }) {
+        server.writes += limited(20_000) to false
+        pin(2)
+        connect()
+        later(1_999)
+        assertEquals(listOf(1L), shown())
+        later(1)
+        assertEquals(listOf(null, true, false), state!!.let { listOf(it.pins, it.failed, it.loading) })
+        later(20_000)
+        assertEquals(listOf(1L), shown())
+        assertFalse(state!!.failed)
     }
 
     /** All of the server's time, also after a shorter one that came later. */
@@ -686,7 +703,8 @@ class PinRepositoryTest {
         disconnect()
         connect()
         assertEquals(2, server.lists())
-        assertEquals(listOf(2L, 1L), shown())
+        // Nobody looks, and nothing confirms them (UL-1122).
+        assertNull(shown())
         assertFalse(state!!.loading)
         somebodyPins(3, heard = false)
         open()

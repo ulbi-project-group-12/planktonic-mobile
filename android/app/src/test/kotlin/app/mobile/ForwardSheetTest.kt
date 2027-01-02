@@ -133,7 +133,7 @@ class ForwardSheetTest {
         show()
         compose.onNodeWithText("Loading channels…").assertExists()
         state = state.copy(listsFailed = true)
-        compose.onNodeWithText("Couldn’t load the channels.").assertExists()
+        compose.onNodeWithText("Couldn’t load the channels.").assertExists().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
         compose.onNodeWithText("Try again").performClick()
         assertEquals(listOf("lists"), done)
         state = state.copy(targets = ForwardTargets(rows, hidesPublic = true), listsFailed = false, query = "nothing like it")

@@ -11,6 +11,7 @@ import app.mobile.chats.ConversationRepository
 import app.mobile.chats.MessageRepository
 import app.mobile.di.ApplicationScope
 import app.mobile.files.UploadApiException
+import app.mobile.realtime.UnconfirmedRows
 import app.mobile.tasks.TaskPlaques
 import app.mobile.tasks.TaskRepository
 import java.util.UUID
@@ -56,8 +57,7 @@ data class NotificationListState(
  * heard, as in "My work" (`MentionRepository`). One that was lost stays in its place and says that the reader can no longer see it; one read follows, and
  * only a later answer names it again. While the place is still closed here, a row that a later answer named does not show it either.
  *
- * What was missed without a connection is unknown: after a connect the rows wait [CONFIRM_MS] for a new answer, then they go, and at once when that read
- * fails or nobody looks.
+ * After a connect the rows go by [UnconfirmedRows].
  *
  * What is unread (UL-1005) is the server's to say, as on the web. The number is only ever its own number, asked for again after everything that may have
  * changed it, one request at a time: nothing is added or subtracted here, so the order of events and answers does not matter. A row that was read once stays
@@ -107,11 +107,17 @@ class NotificationCenter @Inject constructor(
     private var failed = false
     private var olderFailed = false
 
-    /** The rows are from before the last connect. */
-    private var doubt: Job? = null
+    private val unconfirmed = UnconfirmedRows { isDue ->
+        change {
+            if (!isDue()) return@change
+            drop()
+            // What waited for an older page that went with them.
+            readOn()
+        }
+    }
 
-    /** What only an opened notification has heard: when, by the id of the row. Refusals come from the places that hear them all, see [isLost]. */
-    private val losses = mutableMapOf<String, Long>()
+    /** When an opened notification found its message deleted, by message id. A thread outlives the message that began it. */
+    private val deletions = mutableMapOf<String, Long>()
 
     /** Closed channels and workspaces that rows were lost with: the list is read once they are open again. */
     private val cutChannels = mutableSetOf<String>()
@@ -193,15 +199,23 @@ class NotificationCenter @Inject constructor(
 
     /**
      * Whoever asked: a refused workspace is told to `TaskRepository.closeWorkspace`, a project to `TaskRepository.projectRefused`, and a channel, also one of
-     * which nothing is on this device, to [MessageRepository.noteRefused].
+     * which nothing is on this device, to [MessageRepository.noteRefused]. A task or a message that is gone alone is told to [TaskPlaques], and takes every row
+     * that names it.
      */
     private fun isLost(row: Row): Boolean {
-        if (row.askedAt <= (losses[row.shown.id] ?: 0)) return true
         val place = row.shown.place ?: return false
+        if (row.shown.taskKey?.let { row.askedAt <= plaques.lostAt(place.slug, it) } == true) return true
+        val target = row.shown.target as? NotificationTarget.Message
+        // A mention in a thread goes with the message that began it.
+        if (listOfNotNull(row.shown.messageId, row.shown.rootId).any { row.askedAt <= plaques.missingAt(it) }) return true
+        if (target?.isThread == false && row.askedAt <= (deletions[target.messageId] ?: 0)) return true
         if (closed.isOutdated(place.slug, row.ledgerAt)) return true
         if (place.channelId != null && row.askedAt <= plaques.refusedAt(place.channelId)) return true
         return place.isOfProject && row.askedAt <= tasks.lostAt(place.slug, place.projectKey)
     }
+
+    /** The message that a row leads to is there and deleted. */
+    fun noteDeleted(messageId: String): Unit = change { deletions[messageId] = plaques.asking() }
 
     private fun isShut(place: NotificationPlace) = closed.isRefusedWorkspace(place.slug) || (place.channelId != null && place.channelId in closed)
 
@@ -222,12 +236,8 @@ class NotificationCenter @Inject constructor(
         if (isBack || returned.isNotEmpty()) wantList()
     }
 
-    /** Opening [row] has shown that what it is about is not there any more. */
-    fun lose(row: NotificationRow): Unit = change { losses[row.id] = plaques.asking() }
-
     private fun drop() {
-        doubt?.cancel()
-        doubt = null
+        unconfirmed.settle()
         // It goes on from rows that are not here any more, and would stand alone.
         if (reading?.isOlder == true) reading = null
         rows = null
@@ -481,7 +491,7 @@ class NotificationCenter @Inject constructor(
 
     // The connection, from its one owner.
 
-    /** The catch-up of a connect is over. An answer to what was asked for before it says nothing. */
+    /** A connect, before its catch-up. An answer to what was asked for before it says nothing. */
     fun connected(): Unit = change {
         isLive = true
         recoveredAt = 0
@@ -490,20 +500,8 @@ class NotificationCenter @Inject constructor(
         countJob?.cancel()
         counting = null
         renewCount()
-        if (!isShown) return drop()
-        if (rows != null) {
-            doubt?.cancel()
-            doubt = scope.launch {
-                delay(CONFIRM_MS)
-                change {
-                    if (doubt !== coroutineContext.job) return@change
-                    drop()
-                    // What waited for an older page that went with them.
-                    readOn()
-                }
-            }
-        }
-        wantList()
+        if (unconfirmed.connected(scope, hasRows = rows != null, isShown)) drop()
+        if (isShown) wantList()
     }
 
     fun disconnected(): Unit = change {
@@ -597,8 +595,7 @@ class NotificationCenter @Inject constructor(
         olderFailed = false
         if (!mine.isOlder) {
             failed = false
-            doubt?.cancel()
-            doubt = null
+            unconfirmed.settle()
             listAt = mine.askedAt to mine.at
         }
         heard.forEach(::insert)
@@ -612,7 +609,7 @@ class NotificationCenter @Inject constructor(
         if (reading !== mine) return
         reading = null
         if (mine.isOlder) olderFailed = true else failed = true
-        if (!mine.isOlder && doubt != null) drop()
+        if (!mine.isOlder && unconfirmed.failed(isLive)) drop()
         if (recoveredAt > mine.at) isWanted = true
         readOn()
     }
@@ -673,7 +670,7 @@ class NotificationCenter @Inject constructor(
         isWanted = false
         isAsked = false
         failed = false
-        losses.clear()
+        deletions.clear()
         pauses.forEach(Job::cancel)
         pauses.clear()
         limited = 0
@@ -694,8 +691,6 @@ class NotificationCenter @Inject constructor(
     }
 
     companion object {
-        /** `CONFIRM_LIMIT_MS` of the web (UL-1113). */
-        const val CONFIRM_MS = 2_000L
         private const val FIRST_PAUSE_MS = 10_000L
         private const val LONGEST_PAUSE_MS = 300_000L
         private const val PAUSE_DOUBLINGS = 5

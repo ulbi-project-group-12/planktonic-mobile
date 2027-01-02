@@ -223,7 +223,8 @@ private fun LazyListScope.targets(state: ForwardState, actions: ForwardActions) 
                     state.targets == null -> R.string.forward_loading
                     else -> R.string.forward_nothing_found
                 }
-                Text(stringResource(text), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // The targets may have gone with it (UL-1122).
+                Text(stringResource(text), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = if (state.listsFailed) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier)
                 if (state.listsFailed) TextButton(onClick = actions.onReadLists) { Text(stringResource(R.string.action_retry)) }
             }
         }

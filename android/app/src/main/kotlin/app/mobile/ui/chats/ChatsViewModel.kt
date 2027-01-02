@@ -24,6 +24,7 @@ import app.mobile.data.CreateFailure
 import app.mobile.data.local.ConversationKind
 import app.mobile.push.PendingPushOpen
 import app.mobile.realtime.ConnectionState
+import app.mobile.realtime.ListTrust
 import app.mobile.realtime.Realtime
 import app.mobile.tasks.Project
 import app.mobile.tasks.ProjectRepository
@@ -128,6 +129,8 @@ data class ChatsList(
     val slug: String?,
     /** The server refuses the workspace (UL-1100): nothing of it is told. */
     val isRefused: Boolean = false,
+    /** Unless it is [ListTrust.SHOWN] there are no [sections]: all rows are in [archived], where an open conversation finds its name (UL-1122). */
+    val trust: ListTrust = ListTrust.SHOWN,
 )
 
 /**
@@ -166,8 +169,8 @@ class ChatsViewModel @Inject constructor(
             } else {
                 // The projects too: one without channels has a section, with its "New channel" (UL-619).
                 val known = signIn?.let { projects.observeForChannels(it, current) } ?: flowOf(null)
-                combine(conversations.observe(current), known, conversations.observeReadProjects(current)) { rows, listed, read ->
-                    ChatsList(sectionsOf(rows, listed, read), archivedOf(rows), current)
+                combine(conversations.observeList(current), known, conversations.observeReadProjects(current)) { (rows, trust), listed, read ->
+                    if (trust == ListTrust.SHOWN) ChatsList(sectionsOf(rows, listed, read), archivedOf(rows), current) else ChatsList(emptyList(), rows.map(::rowOf), current, trust = trust)
                 }
             }
             shown.map { OfSignIn<ChatsList?>(signIn, it) }

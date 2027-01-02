@@ -122,7 +122,8 @@ internal fun SavedScreen(
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
             // A list that could not be read again stays, but may be out of date.
             if (state?.failed == true && (entries != null || !isLoading)) {
-                item(key = "failed") { Problem(R.string.saved_load_failed, stringResource(R.string.action_retry), actions.onReload, isEnabled = !isLoading) }
+                // The rows may have gone with it (UL-1122).
+                item(key = "failed") { Problem(R.string.saved_load_failed, stringResource(R.string.action_retry), actions.onReload, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, isEnabled = !isLoading) }
             }
             if (entries == null) {
                 if (isLoading) item(key = "loading") { Loading() }

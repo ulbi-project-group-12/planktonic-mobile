@@ -1,5 +1,6 @@
 package app.mobile
 
+import androidx.compose.ui.test.assert
 import android.app.Application
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -201,7 +202,7 @@ class PinsSheetTest {
         state = PinsState("$CHANNEL", loading = true)
         described("Loading pinned messages").assertExists()
         state = PinsState("$CHANNEL", failed = true)
-        compose.onNodeWithText("Couldn't load the pinned messages.").assertIsDisplayed()
+        compose.onNodeWithText("Couldn't load the pinned messages.").assertIsDisplayed().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
         described("Loading pinned messages").assertDoesNotExist()
         compose.onNodeWithText("Try again").performClick()
         assertEquals(listOf("reload"), done)

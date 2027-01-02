@@ -506,6 +506,8 @@ class NotificationsScreenTest {
         row.performTouchInput { click(centerLeft + androidx.compose.ui.geometry.Offset(60.dp.toPx(), 0f)) }
         assertEquals(listOf("read 1", "read 1", "open 1"), pressed)
         node("Unread. Someone mentioned you in a channel").assert(SemanticsMatcher("is called by what it does") { it.config[SemanticsActions.OnClick].label == "Mark read" }).performClick()
+        assertEquals("the tap says that the reader is done with the one before", "open 5", pressed.last())
+        node("Unread. Someone mentioned you in a channel").performTouchInput { click(centerRight - androidx.compose.ui.geometry.Offset(28.dp.toPx(), 0f)) }
         assertEquals("read 5", pressed.last())
         // Read ones have none of it.
         assertFalse(SemanticsActions.CustomActions in node("Someone assigned you").fetchSemanticsNode().config)
@@ -561,6 +563,19 @@ class NotificationsScreenTest {
         assertEquals(3, pressed.size)
         // Some of the list is always there.
         assertTrue(compose.onNode(hasScrollToNodeAction()).fetchSemanticsNode().boundsInRoot.top < compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and !hasScrollToNodeAction()).fetchSemanticsNode().boundsInRoot.top)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp", fontScale = 2f)
+    fun `a failure that joins two others comes into view`() {
+        state = state.copy(hasUnread = true, readFailed = true)
+        opening = NotificationOpening("1", hasFailed = true)
+        screen()
+        state = state.copy(failed = true)
+        image("narrow-200")
+        val window = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        val bounds = compose.onNodeWithText("Couldn’t load notifications.").assertIsDisplayed().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)).fetchSemanticsNode().boundsInRoot
+        assertTrue("$bounds", bounds.height > 0 && bounds.bottom <= window.bottom)
     }
 
     @Test

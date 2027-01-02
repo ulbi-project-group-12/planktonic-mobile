@@ -861,6 +861,11 @@ class MessageRepository @Inject constructor(
         }
     }
 
+    /** The server has no such message for the reader: what names it elsewhere hides it. Nothing once the sign-in [signIn] is over. */
+    suspend fun noteMissing(messageId: String, signIn: Int? = null): Unit = withContext(NonCancellable) {
+        signIns.boundOr(Unit, signIn) { write { plaques.noteMissing(messageId) } }
+    }
+
     /** [heard]: when that was, if not now. */
     private fun refuseInWrite(channelId: String, ask: ChannelAsk, heard: ClosedChannels.Unlisted? = null) {
         val isNews = reactions.refuse(channelId.lowercase(), ask, heard?.at)
@@ -1917,6 +1922,7 @@ class MessageRepository @Inject constructor(
                 WindowChangeResult.Done(entityFromWire(request()))
             } catch (error: HttpException) {
                 noteLost(before.channelId, error)
+                if (error.code() == 404 && error.peekCode() == "message.not_found") before.id?.let { noteMissing(it) }
                 when (error.code()) {
                     403 if isBareRefusal(error.code(), error.peekCode()) -> WindowChangeResult.Unavailable
                     404 if isBareRefusal(error.code(), error.peekCode()) -> WindowChangeResult.Unavailable

@@ -117,6 +117,178 @@ class ChannelMembersTest {
 
     // Reading.
 
+    /** What was missed is unknown: the people go with a read that fails, and what is under way stays (UL-1122). */
+    @Test
+    fun aConnectThatCannotReadThePeopleTakesThemAndNotWhatIsUnderWay() = runTest {
+        start()
+        viewModel.invite(user("Linus").toString(), "Linus")
+        runCurrent()
+        val made = state.created
+        assertNotNull(made)
+        conversations.disconnected()
+        // The invitations alone fail: the people are known, and those of before the connect are not told.
+        api.invites = { throw IOException() }
+        conversations.connected(backgroundScope, "team")
+        runCurrent()
+        assertEquals(listOf("Ada", "Alan"), names)
+        assertNull(invited)
+        assertTrue(state.invitationsFailed)
+        api.roster = { throw IOException() }
+        conversations.connected(backgroundScope, "team")
+        runCurrent()
+        assertEquals(listOf(null, null, true, made), listOf(names, invited, state.failed, state.created))
+        // A change that is out when the connection comes back: no read is beside it, and the time of the rows runs.
+        api.roster = { answer() }
+        api.invites = { pending.map { invitation(it) } }
+        viewModel.load()
+        runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        api.remove = { gate.await() }
+        viewModel.remove(user("Alan").toString())
+        runCurrent()
+        val busy = state.busy
+        conversations.connected(backgroundScope, "team")
+        advanceTimeBy(1_999)
+        runCurrent()
+        assertEquals(listOf("Ada", "Alan"), names)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(listOf(null, false, busy), listOf(names, state.failed, state.busy))
+        people -= "Alan"
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(listOf("Ada"), null), listOf(names, state.busy))
+        viewModel.stop()
+        conversations.connected(backgroundScope, "team")
+        runCurrent()
+        assertNull("nobody looks", names)
+    }
+
+    /** The server's time holds also for a read whose answer a connect has made worthless. */
+    @Test
+    fun aServerThatWantsToRestIsNotAskedAgainByAConnect() = runTest {
+        start()
+        val gate = CompletableDeferred<Unit>()
+        var asked = 0
+        api.revoke = { throw IOException() }
+        api.roster = { asked++; gate.await(); throw httpError(429, """{"retryAfterMs":30000}""") }
+        viewModel.revoke(inviteId("Grace").toString())
+        runCurrent()
+        conversations.connected(backgroundScope, "team")
+        people -= "Alan"
+        gate.complete(Unit)
+        api.roster = { asked++; answer() }
+        runCurrent()
+        assertEquals(1, asked)
+        assertEquals("the press is over", listOf(null, true), listOf(state.busy, state.failed))
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertNull("nobody has confirmed them", names)
+        // The next connect asks no sooner.
+        conversations.connected(backgroundScope, "team")
+        advanceTimeBy(27_999)
+        runCurrent()
+        assertEquals(1, asked)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(listOf(2, listOf("Ada"), false), listOf(asked, names, state.failed))
+        viewModel.stop()
+    }
+
+    /** The people are good, the invitations were refused for a time: a connect then asks nothing, and says so when the people go. */
+    @Test
+    fun peopleThatAreHiddenDuringTheRestSayThatTheyFailed() = runTest {
+        start()
+        api.invites = { throw httpError(429, """{"retryAfterMs":30000}""") }
+        viewModel.load()
+        runCurrent()
+        assertEquals(listOf(listOf("Ada", "Alan"), false), listOf(names, state.failed))
+        var asked = 0
+        api.roster = { asked++; answer() }
+        conversations.connected(backgroundScope, "team")
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(listOf(0, null, true), listOf(asked, names, state.failed))
+        advanceTimeBy(28_000)
+        runCurrent()
+        assertEquals(listOf(1, listOf("Ada", "Alan"), false), listOf(asked, names, state.failed))
+        viewModel.stop()
+    }
+
+    /** A connect and a stored list both came during the pause: one read at its end is for both, and is not cut off for another. */
+    @Test
+    fun theEndOfARestReadsOnceForAConnectAndAList() = runTest {
+        start()
+        // The list that the screen started with has had its pause.
+        advanceTimeBy(ChannelMembersViewModel.PAUSE_MS + 1)
+        api.roster = { throw httpError(429, """{"retryAfterMs":30000}""") }
+        viewModel.load()
+        runCurrent()
+        conversations.refresh("team")
+        conversations.connected(backgroundScope, "team")
+        runCurrent()
+        var asked = 0
+        val gate = CompletableDeferred<Unit>()
+        api.roster = { asked++; gate.await(); answer() }
+        advanceTimeBy(30_001)
+        runCurrent()
+        assertEquals(1, asked)
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("Ada", "Alan"), names)
+        // The next list is read as ever.
+        advanceTimeBy(ChannelMembersViewModel.PAUSE_MS + 1)
+        conversations.refresh("team")
+        runCurrent()
+        assertEquals(2, asked)
+        viewModel.stop()
+    }
+
+    /** A press goes at once, and what it asks for is not asked again when the server's time is over. Nor is anything for a screen that is left. */
+    @Test
+    fun aPressDuringTheRestReadsOnceForAll() {
+        for (isLeft in listOf(false, true)) runTest {
+            start()
+            var asked = 0
+            api.roster = { asked++; throw httpError(429, """{"retryAfterMs":30000}""") }
+            viewModel.load()
+            runCurrent()
+            conversations.connected(backgroundScope, "team")
+            runCurrent()
+            assertEquals(1, asked)
+            if (isLeft) viewModel.stop()
+            val gate = CompletableDeferred<Unit>()
+            api.roster = { asked++; gate.await(); answer() }
+            if (!isLeft) viewModel.load()
+            advanceTimeBy(30_001)
+            runCurrent()
+            assertEquals(if (isLeft) 1 else 2, asked)
+            gate.complete(Unit)
+            runCurrent()
+            if (!isLeft) assertEquals(listOf("Ada", "Alan"), names)
+            viewModel.stop()
+        }
+    }
+
+    /** The read that a change ends with is no answer either when a connect came since it was asked for. */
+    @Test
+    fun anAnswerAboutAChangeFromBeforeAConnectIsAskedForAgain() = runTest {
+        start()
+        val gate = CompletableDeferred<Unit>()
+        val old = answer()
+        api.revoke = { throw IOException() }
+        api.roster = { gate.await(); old }
+        viewModel.revoke(inviteId("Grace").toString())
+        runCurrent()
+        conversations.connected(backgroundScope, "team")
+        people -= "Alan"
+        api.roster = { answer() }
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("Ada"), names)
+        viewModel.stop()
+    }
+
     /** The people go at once, no read of theirs brings them back, and they are read again when the channel opens (UL-1055). */
     @Test
     fun aClosedChannelNamesNobody() = runTest {

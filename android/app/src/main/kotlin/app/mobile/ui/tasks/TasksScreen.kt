@@ -34,6 +34,7 @@ import androidx.compose.material3.adaptive.navigation3.ListDetailSceneStrategy
 import androidx.compose.material3.adaptive.navigation3.rememberListDetailSceneStrategy
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -182,7 +183,15 @@ fun TaskListPane(
         }
         ConnectionBanner(connection)
         val waitingForList = !state.tasks.isRefused && project != null && list?.items == null && list?.failure == null
-        PullToRefreshBox(isRefreshing = (state.projects == null && !state.tasks.isRefused) || waitingForList, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
+        val isWaiting = (state.projects == null && !state.tasks.isRefused) || waitingForList
+        // The list says itself that it loads, and a pull asks again meanwhile (UL-1122).
+        var isPulled by remember { mutableStateOf(false) }
+        LaunchedEffect(isWaiting) { if (!isWaiting) isPulled = false }
+        val onPull = {
+            isPulled = isWaiting
+            onRefresh()
+        }
+        PullToRefreshBox(isRefreshing = isPulled && isWaiting, onRefresh = onPull, modifier = Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize()) {
                 when {
                     // Also when the projects could not be read: that is why.
@@ -351,7 +360,8 @@ private fun ProjectListFailure(onRetry: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(stringResource(R.string.task_projects_load_failed), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.error)
+        // The projects may have gone with it (UL-1122).
+        Text(stringResource(R.string.task_projects_load_failed), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
     }
 }
