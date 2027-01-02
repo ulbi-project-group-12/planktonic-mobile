@@ -297,6 +297,24 @@ struct ReconnectListsTests {
         #expect(world.shows(list) == true)
     }
 
+    /// The old read never ends. Who waits for it is free with the new one.
+    @Test(arguments: [ReconnectList.saved, .pins, .myTasks, .mentions, .tasks, .members]) func nobodyWaitsForAReadThatHangs(
+        list: ReconnectList
+    ) async {
+        let world = await ReconnectWorld.showing(list)
+        let old = await world.server.gate(list.request)
+        let isFree = Flag()
+        Task {
+            await world.press(list)
+            await isFree.raise()
+        }
+        #expect(await until { await old.arrived.raised > 0 })
+        #expect(await world.connect())
+        #expect(await until { await isFree.raised > 0 })
+        #expect(world.shows(list) == true)
+        await old.release.raise()
+    }
+
     /// Nor does its failure: the rows stay for the new read, and no reason is said.
     @Test(arguments: ReconnectList.refreshed) func anOlderFailureSaysNothing(list: ReconnectList) async {
         let world = await ReconnectWorld.showing(list)
@@ -716,6 +734,8 @@ struct ReconnectListsTests {
         #expect(await until { world.realtime.state == .connected })
         let list = try #require(world.directory.savedMessages())
         let people = await world.server.gate("/team/members")
+        // As the real client answers a read that was cancelled.
+        await world.server.stub("/team/members", OutboxServer.cancelled, "")
         await world.server.stub("/team/members", 200, ReconnectList.newMessage.answer, always: true)
         let load = Task { await list.load() }
         #expect(await until { await people.arrived.raised > 0 && world.shows(.saved) == true })
