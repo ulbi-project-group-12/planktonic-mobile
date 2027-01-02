@@ -35,6 +35,8 @@ class ProjectWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedI
     class Call(val name: String, val before: suspend () -> Unit = {}, val after: suspend () -> Unit = {})
 
     var around: (name: String) -> Call = { Call(it) }
+    /** A name that a save replaces, and the new one. */
+    var onSaved: (before: String, after: String) -> Unit = { _, _ -> }
     val calls = mutableListOf<String>()
     val updates = mutableListOf<ProjectUpdateRequest>()
     val creates = mutableListOf<ProjectCreateRequest>()
@@ -80,6 +82,7 @@ class ProjectWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedI
         if (clashes(request.name, project.name, request.expected?.name) || clashes(request.description, project.description, request.expected?.description)) {
             throw conflict(project)
         }
+        request.name?.let { onSaved(project.name, it) }
         request.name?.let { project.name = it }
         request.description?.let { project.description = it }
         return project.row

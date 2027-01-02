@@ -1984,4 +1984,41 @@ class RealtimeSyncTest {
         advanceTimeBy(60_000)
         assertEquals("tried again", 10L, conversations.observeUnread(channel).first()?.lastReadSeq)
     }
+
+    /** UL-631: what reaches the pages of projects and the right to create one. */
+    @Test
+    fun eventsAndAConnectReadTheProjectPagesAgain() = runTest {
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + StandardTestDispatcher(testScheduler))
+        try {
+            val world = ProjectWorld(scope, tokens)
+            val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, tasks = world.tasks, projectPages = world.pages, newProjects = world.new)
+            workspaces.refresh()
+            sync.onState(ConnectionState.CONNECTED)
+            world.pages.show(world.core)
+            runCurrent()
+            suspend fun asked(act: suspend () -> Unit): Set<String> {
+                world.calls.clear()
+                act()
+                runCurrent()
+                return world.calls.toSet() - "list"
+            }
+            suspend fun event(name: String, slug: String = "team", key: String? = "core") = asked {
+                sync.onEvent(name, buildJsonObject { put("workspaceSlug", slug); key?.let { put("projectKey", it) } })
+            }
+            assertEquals(setOf("read"), event("project:changed"))
+            assertEquals(setOf("read"), event("project:added"))
+            assertEquals("another project", emptySet<String>(), event("project:changed", key = "WEB"))
+            assertEquals("without a key", emptySet<String>(), event("project:changed", key = null))
+            assertEquals("another workspace", emptySet<String>(), event("project:changed", slug = "other"))
+            assertEquals(setOf("read", "right"), event("workspace:changed", key = null))
+            assertEquals(emptySet<String>(), event("workspace:changed", slug = "other", key = null))
+            assertEquals(setOf("read", "right"), asked { sync.onState(ConnectionState.SYNCING) })
+            world.server[0].isReadable = false
+            event("project:removed")
+            assertNull(world.page.details)
+        } finally {
+            job.cancel()
+        }
+    }
 }
