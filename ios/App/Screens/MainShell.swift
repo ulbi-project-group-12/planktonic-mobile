@@ -396,7 +396,7 @@ private struct ChannelListColumn: View {
         @Bindable var navigation = navigation
         // Selection drives the detail column on iPad. On iPhone the rows push onto the stack and a
         // selection binding would write the same state a second time.
-        List(selection: showsWorkspaceSwitcher ? .constant(nil) : $navigation.channelID) {
+        List(selection: showsWorkspaceSwitcher ? .constant(nil) : selection) {
             lostTexts
             if workspaces.current == nil {
                 WorkspaceSummary(workspaces: workspaces, onCreate: onCreateWorkspace)
@@ -407,6 +407,7 @@ private struct ChannelListColumn: View {
             } else {
                 if let failure = directory.visibleLoadFailure {
                     WorkspaceFailureText(failure: failure)
+                    if directory.listsAreHidden { Button("Try again") { Task { await reload() } } }
                 }
                 // The workspace's saved messages (UL-605), above the channels as in the web's sidebar.
                 Section {
@@ -417,7 +418,7 @@ private struct ChannelListColumn: View {
                     }
                     .accessibilityHint("Shows the messages you saved for yourself")
                 }
-                ForEach(directory.chatProjects) { project in
+                ForEach(directory.shownProjects) { project in
                     Section {
                         ForEach(project.channels) { channel in
                             ChannelRow(
@@ -433,9 +434,9 @@ private struct ChannelListColumn: View {
                         ProjectHeader(project: project, onNewChannel: onNewChannel)
                     }
                 }
-                if !directory.conversations.isEmpty {
+                if !directory.shownConversations.isEmpty {
                     Section("Direct messages") {
-                        ForEach(directory.conversations) { conversation in
+                        ForEach(directory.shownConversations) { conversation in
                             ChannelRow(
                                 title: conversation.title.isEmpty
                                     ? String(localized: "Only you are left") : conversation.title,
@@ -447,7 +448,7 @@ private struct ChannelListColumn: View {
                         }
                     }
                 }
-                if directory.loadedSlug != workspaces.currentSlug {
+                if directory.loadedSlug != workspaces.currentSlug || directory.listsAreHidden {
                     if directory.loadFailure == nil {
                         ProgressView().frame(maxWidth: .infinity)
                     }
@@ -461,6 +462,11 @@ private struct ChannelListColumn: View {
             SavedMessagesSheet(directory: directory, navigation: navigation, user: user).coversFeed(navigation)
         }
         .refreshable { await reload() }
+        // Not under a channel or a sheet: those that show the lists say it themselves.
+        .announcing(
+            hiddenListsOf: directory,
+            isShown: navigation.section == .chats && !navigation.feedIsCovered
+                && (!showsWorkspaceSwitcher || navigation.channelID == nil))
         .toolbar {
             if showsWorkspaceSwitcher {
                 ToolbarItem(placement: .topBarLeading) {
@@ -479,6 +485,13 @@ private struct ChannelListColumn: View {
                 .disabled(!navigation.canCompose)
             }
         }
+    }
+
+    /// Hidden rows are not a wish to close the channel that is open beside them.
+    private var selection: Binding<String?> {
+        Binding(
+            get: { navigation.channelID },
+            set: { if $0 != nil || !directory.listsAreHidden { navigation.channelID = $0 } })
     }
 
     /// Of any workspace, also when this one is gone. On iPad the closed channel beside the list tells its own.
@@ -589,12 +602,12 @@ private struct ChannelSwitcherSheet: View {
     }
 
     private var entries: [Entry] {
-        let channels = directory.chatProjects.flatMap { project in
+        let channels = directory.shownProjects.flatMap { project in
             project.channels.map {
                 Entry(id: $0.id, title: $0.name, systemImage: $0.access == .private ? "lock" : "number")
             }
         }
-        let conversations = directory.conversations.map {
+        let conversations = directory.shownConversations.map {
             Entry(id: $0.id, title: $0.title, systemImage: $0.isGroup ? "person.2" : "person")
         }
         let all = (channels + conversations).filter { !directory.hidesName($0.id) }
@@ -620,6 +633,8 @@ private struct ChannelSwitcherSheet: View {
             .overlay {
                 if directory.isRefused {
                     WorkspaceRefusedView { Task { await directory.reload() } }
+                } else if directory.listsAreHidden {
+                    HiddenLists(directory: directory).padding()
                 } else if entries.isEmpty {
                     if query.trimmingCharacters(in: .whitespaces).isEmpty {
                         ContentUnavailableView("No channels yet.", systemImage: "number")
@@ -628,6 +643,7 @@ private struct ChannelSwitcherSheet: View {
                     }
                 }
             }
+            .announcing(hiddenListsOf: directory)
             .navigationTitle("Go to channel")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))

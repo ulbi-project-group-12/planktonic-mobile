@@ -235,7 +235,13 @@ private struct SearchFiltersSheet: View {
 
     private var channels: [ChannelSummary] {
         guard let projectID = draft.projectID else { return [] }
-        return directory.searchableChannels[projectID] ?? []
+        let found = directory.searchableChannels[projectID] ?? []
+        // While the lists are hidden only what is picked: it stays.
+        return directory.listsAreHidden ? found.filter { $0.id == draft.channelID } : found
+    }
+
+    private var projects: [ProjectChannels] {
+        directory.listsAreHidden ? directory.chatProjects.filter { $0.id == draft.projectID } : directory.chatProjects
     }
 
     var body: some View {
@@ -272,7 +278,7 @@ private struct SearchFiltersSheet: View {
             Section {
                 Picker("Project", selection: projectSelection) {
                     Text("Any project").tag(nil as String?)
-                    ForEach(directory.chatProjects) { project in
+                    ForEach(projects) { project in
                         Text(verbatim: project.name).tag(project.id as String?)
                     }
                 }
@@ -408,6 +414,9 @@ private struct AuthorFilterPicker: View {
                 }
             }
         }
+        .announcing(
+            whyGone: search.membersFailed && search.members.isEmpty
+                ? String(localized: "Couldn’t load members.") : nil)
         .navigationTitle("Author")
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search members")
     }

@@ -186,21 +186,54 @@ struct InviteSheet: View {
     }
 }
 
+extension View {
+    /// VoiceOver hears once why rows are gone. Nil: they are there, or on their way. [isShown] counts at that moment: what
+    /// comes into view later is there to be read.
+    func announcing(whyGone words: String?, isShown: Bool = true) -> some View {
+        onChange(of: words) { _, words in
+            if let words, isShown { AccessibilityNotification.Announcement(words).post() }
+        }
+    }
+
+    /// The same of the chats and projects. A refused workspace has its own words (`WorkspaceRefusedView`).
+    func announcing(hiddenListsOf directory: ChannelDirectory, isShown: Bool = true) -> some View {
+        announcing(
+            whyGone: directory.listsAreHidden && !directory.isRefused
+                ? directory.loadFailure.map { String(localized: WorkspaceFailureText.message(of: $0)) } : nil,
+            isShown: isShown)
+    }
+}
+
+/// In place of chats or projects that no lists have confirmed since a connect (`ChannelDirectory.listsAreHidden`).
+struct HiddenLists: View {
+    let directory: ChannelDirectory
+
+    var body: some View {
+        if let failure = directory.loadFailure {
+            VStack(spacing: 12) {
+                WorkspaceFailureText(failure: failure)
+                Button("Try again") { Task { await directory.reload() } }
+            }
+        } else {
+            ProgressView().frame(maxWidth: .infinity)
+        }
+    }
+}
+
 /// A workspace failure in the user's language; nothing when there is none.
 struct WorkspaceFailureText: View {
     let failure: WorkspaceFailure?
 
     var body: some View {
-        if let message {
-            Text(message)
+        if let failure {
+            Text(Self.message(of: failure))
                 .font(.callout)
                 .foregroundStyle(.red)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private var message: LocalizedStringKey? {
-        guard let failure else { return nil }
+    static func message(of failure: WorkspaceFailure) -> LocalizedStringResource {
         switch failure {
         case .slugTaken: return "This address is taken. Choose another one."
         case .invalid(let code):

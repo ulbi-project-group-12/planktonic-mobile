@@ -84,7 +84,7 @@ public final class ChannelAbout: Identifiable {
     public private(set) var candidates: [Candidate]?
     /// Nil without the right to see them, and until they are read.
     public private(set) var invitations: [Invitation]?
-    /// The last read failed. What was read before stays on screen.
+    /// The last read failed. What was read before stays on screen, if it is confirmed and the socket is connected.
     public private(set) var loadFailed = false
     public private(set) var invitationsFailed = false
     /// The server refused the channel: nothing of it shows until a later read succeeds.
@@ -121,6 +121,10 @@ public final class ChannelAbout: Identifiable {
     /// Counts the changes made here and the refusals: an answer asked for before one is out of date.
     private var changes = 0
     private var reading: Task<Void, Never>?
+    /// Of `reading`. One that a connect has replaced ends with the one in its place.
+    private var turn = 0
+    @ObservationIgnored private var unconfirmedMembers = UnconfirmedRows()
+    @ObservationIgnored private var unconfirmedInvitations = UnconfirmedRows()
     /// Asked for while a read was out.
     private var readAgain = false
     /// `changes` as the newest answer of each list was asked for: tells whether a list knows of a change.
@@ -129,6 +133,9 @@ public final class ChannelAbout: Identifiable {
     private var membersReadAt = 0
     private var invitationsAsOf = -1
 
+    /// Who is in the channel is known, and the reader may invite nobody.
+    public var mayNotInvite: Bool { members != nil && candidates == nil }
+
     /// Nil unless [channelID] is a listed channel of a project. [site]: see `ChannelInviteLink`.
     public init?(directory: ChannelDirectory, channelID: String, site: URL) {
         guard let ticket = directory.requestTicket(), let channel = directory.projectChannel(channelID)
@@ -136,12 +143,13 @@ public final class ChannelAbout: Identifiable {
         (self.directory, self.ticket, self.channelID, self.site) = (directory, ticket, channelID, site)
         isPrivate = channel.access == .private
         exit = isPrivate ? ChannelLeave(directory: directory, ticket: ticket, channelID: channelID) : nil
+        directory.tellOfConnects(self)
     }
 
     /// The reader is out of the channel, by this screen or otherwise: it closes.
     public var isOver: Bool { exit?.left == true || (exit?.leaving != true && directory.isRemoved(channelID)) }
 
-    /// The screen reads again when this changes: something about the channel did, or events were missed.
+    /// The screen reads again when this changes: something about the channel did.
     public var changesElsewhere: Int { directory.changeCount(of: channelID) }
 
     public func link(of invitationID: String) -> URL? {
@@ -164,9 +172,31 @@ public final class ChannelAbout: Identifiable {
             readAgain = true
             return await reading.value
         }
-        let task = Task { await readAll() }
+        await start().value
+    }
+
+    private func start() -> Task<Void, Never> {
+        turn = SavedOrder.next()
+        let task = Task { [turn] in await readAll(turn) }
         reading = task
-        await task.value
+        return task
+    }
+
+    /// The people of before may have lost the channel since, and the reader the sight of them (`UnconfirmedRows`). A change
+    /// that is out goes on, and the link that was made stays.
+    func connected() {
+        _ = unconfirmedMembers.connected(hasRows: members != nil, on: directory.pauses) { [weak self] in self?.takeOut() }
+        _ = unconfirmedInvitations.connected(hasRows: invitations != nil, on: directory.pauses) { [weak self] in
+            self?.invitations = nil
+        }
+        reading?.cancel()
+        _ = start()
+    }
+
+    /// No read has confirmed them. One that is out brings them back.
+    private func takeOut() {
+        unconfirmedMembers.settle()
+        (members, candidates, invitations, invitationsFailed) = (nil, nil, nil, false)
     }
 
     /// "Try again" while the channel is closed.
@@ -175,10 +205,11 @@ public final class ChannelAbout: Identifiable {
         await load()
     }
 
-    private func readAll() async {
-        defer { reading = nil }
+    private func readAll(_ turn: Int) async {
         var refusedOnce = false
         repeat {
+            // It may have been replaced before it began.
+            guard turn == self.turn else { break }
             readAgain = false
             let refused = await read()
             // The rights went between the two answers: who is what now is asked for once more.
@@ -187,6 +218,8 @@ public final class ChannelAbout: Identifiable {
                 readAgain = true
             }
         } while readAgain && isLive
+        guard turn == self.turn else { return await reading?.value ?? () }
+        reading = nil
         settle()
     }
 
@@ -209,6 +242,7 @@ public final class ChannelAbout: Identifiable {
                 membersReadAt = askedAt
                 (loadFailed, isRefused) = (false, false)
                 membersAsOf = asked
+                unconfirmedMembers.settle()
                 members = roster.members.map {
                     Member(id: $0.userId, name: $0.name, isAdmin: $0.role == "ADMIN", canRemove: $0.canRemove)
                 }
@@ -219,7 +253,10 @@ public final class ChannelAbout: Identifiable {
         } catch {
             if MessageFeed.closesChannel(error) { tellFeed(askedAt: askedAt) }
             guard isUpToDate(asked), maySpeak(askedAt) else { return false }
-            if [403, 404].contains(error.apiError?.status) { refuse() } else { loadFailed = true }
+            if [403, 404].contains(error.apiError?.status) { refuse() } else {
+                loadFailed = true
+                if unconfirmedMembers.failed(isConnected: !directory.isOffline) { takeOut() }
+            }
             return false
         }
         guard candidates != nil || waiting != nil else {
@@ -235,6 +272,7 @@ public final class ChannelAbout: Identifiable {
             waiting?()
             invitationsFailed = false
             invitationsAsOf = asked
+            unconfirmedInvitations.settle()
             invitations = list.map {
                 Invitation(
                     id: $0.id, recipientID: $0.recipientId, recipientName: $0.recipientName, expiresAt: $0.expiresAt)
@@ -250,7 +288,9 @@ public final class ChannelAbout: Identifiable {
                 dropRights()
                 return true
             case 404: refuse()
-            default: invitationsFailed = true
+            default:
+                invitationsFailed = true
+                if unconfirmedInvitations.failed(isConnected: !directory.isOffline) { invitations = nil }
             }
         }
         return false
@@ -260,7 +300,9 @@ public final class ChannelAbout: Identifiable {
     private func isUpToDate(_ asked: Int) -> Bool { isLive && asked == changes }
 
     /// False drops an answer of before the workspace was refused. Open again, it is asked for once more, here or by the screen.
+    /// The same of before a connect: another read is out.
     private func maySpeak(_ askedAt: Int) -> Bool {
+        guard unconfirmedMembers.isConfirmed(by: askedAt) else { return false }
         if directory.maySpeak(askedAt: askedAt) { return true }
         if !directory.isRefused { readAgain = true }
         return false
@@ -308,7 +350,7 @@ public final class ChannelAbout: Identifiable {
                 path: .init(slug: ticket.slug, channelId: channelID), body: .json(.init(recipientId: personID))
             ).created.body.json
             // The rights went meanwhile: the link is shown again only by lists that are read later.
-            guard isUpToDate(asked), candidates != nil else { return }
+            guard isUpToDate(asked), candidates != nil || members == nil else { return }
             created = Invitation(
                 id: answer.id, recipientID: personID, recipientName: person.name, expiresAt: answer.expiresAt)
         }
@@ -412,7 +454,7 @@ public final class ChannelAbout: Identifiable {
 
     /// What the lists say of the changes before them.
     private func settle() {
-        guard isLive, !isRefused else { return }
+        guard isLive, members != nil else { return }
         joinedMeanwhile.removeAll { !isMember($0.recipientID) }
         let known = unsettled.filter { membersAsOf >= $0.since }.map(\.invitation)
         let joined = known.filter { isMember($0.recipientID) }
@@ -465,3 +507,5 @@ public final class ChannelAbout: Identifiable {
         failure = Failure(action: work.action, reason: candidates == nil ? .hidden : .unclear)
     }
 }
+
+extension ChannelAbout: ReadsOnConnect {}

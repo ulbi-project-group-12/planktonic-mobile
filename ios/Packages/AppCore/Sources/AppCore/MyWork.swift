@@ -78,10 +78,14 @@ public final class MyWorkStore {
     nonisolated static let limit: Duration = .seconds(30)
 
     /// Nil until a read succeeds, and again after a refusal.
-    public private(set) var tasks: [MyTask]?
+    public private(set) var tasks: [MyTask]? {
+        didSet { if tasks == nil { unconfirmedTasks.settle() } }
+    }
     /// Of the last read. With `tasks` it was a refresh that failed.
     public private(set) var tasksFailure: TaskFailure?
-    public private(set) var mentions: [MyMention]?
+    public private(set) var mentions: [MyMention]? {
+        didSet { if mentions == nil { unconfirmedMentions.settle() } }
+    }
     public private(set) var mentionsFailure: TaskFailure?
     /// The last "Show older" failed; the button stays as the retry.
     public private(set) var moreFailed = false
@@ -98,6 +102,10 @@ public final class MyWorkStore {
     @ObservationIgnored private let ticket: ChannelDirectory.RequestTicket
     /// For tests.
     @ObservationIgnored var clock: any PauseClock = SystemPauseClock()
+    @ObservationIgnored private var unconfirmedTasks = UnconfirmedRows()
+    @ObservationIgnored private var unconfirmedMentions = UnconfirmedRows()
+    /// A connect has put other reads in the place of those from before it.
+    @ObservationIgnored private var connects = 0
     @ObservationIgnored private var retired = false
     /// For `TaskStore`: a read here, asked for then, was refused the workspace, or let the reader in.
     @ObservationIgnored var onRefused: ((Int) -> Void)?
@@ -137,7 +145,8 @@ public final class MyWorkStore {
     @ObservationIgnored private var mentionsRun: Task<Void, Never>?
     @ObservationIgnored private var mentionsWanted = false
     @ObservationIgnored private var moreWanted = false
-    /// The pages on screen: a refresh reads as many again, so no row loses its place.
+    /// The pages on screen: a refresh reads as many again, so no row loses its place. Rows that `UnconfirmedRows` took away
+    /// come back with all of them.
     @ObservationIgnored private var pages = 0
 
     init(directory: ChannelDirectory, ticket: ChannelDirectory.RequestTicket) {
@@ -220,13 +229,18 @@ public final class MyWorkStore {
             tasksWanted = true
             return tasksRun
         }
-        let run = Task { [weak self] in
+        let run = Task { [weak self, connects] in
             repeat {
                 guard let self else { return }
+                // It may have been replaced before it began.
+                guard self.connects == connects else { break }
                 self.tasksWanted = false
                 await self.performTasks()
+                guard self.connects == connects else { break }
                 if self.tasksDue != nil, self.mayReadDue { self.tasksWanted = true }
             } while self?.tasksWanted == true
+            // Whoever waits here waits for the read in its place.
+            guard self?.connects == connects else { return await self?.tasksRun?.value ?? () }
             self?.tasksRun = nil
         }
         tasksRun = run
@@ -254,8 +268,8 @@ public final class MyWorkStore {
 
     private func runMentions() -> Task<Void, Never> {
         if let mentionsRun { return mentionsRun }
-        let run = Task { [weak self] in
-            while let self {
+        let run = Task { [weak self, connects] in
+            while let self, self.connects == connects {
                 if self.mentionsWanted {
                     self.mentionsWanted = false
                     await self.performMentions()
@@ -265,8 +279,9 @@ public final class MyWorkStore {
                 } else {
                     break
                 }
-                if self.mentionsDue != nil, self.mayReadDue { self.mentionsWanted = true }
+                if self.connects == connects, self.mentionsDue != nil, self.mayReadDue { self.mentionsWanted = true }
             }
+            guard self?.connects == connects else { return await self?.mentionsRun?.value ?? () }
             self?.mentionsRun = nil
             self?.changedMessages = [:]
         }
@@ -308,15 +323,48 @@ public final class MyWorkStore {
         drop()
     }
 
-    /// An event or a reconnect: only what a screen has read is read again.
+    /// An event: only what a screen has read is read again.
     func changed() {
         guard opened else { return }
         asksAfterRefusal = true
         readTasks()
     }
 
-    func refreshIfOpened() {
-        if opened { refresh() }
+    /// What was read before may name what was lost since (`UnconfirmedRows`). The reads from before the connect may never
+    /// end: others take their place, also that of an older page that the reader has asked for.
+    func connected() {
+        guard opened, isLive else { return }
+        _ = unconfirmedTasks.connected(hasRows: tasks != nil, on: pauses) { [weak self] in self?.takeOutTasks() }
+        _ = unconfirmedMentions.connected(hasRows: mentions != nil, on: pauses) { [weak self] in self?.takeOutMentions() }
+        connects += 1
+        tasksRun?.cancel()
+        mentionsRun?.cancel()
+        (tasksRun, mentionsRun) = (nil, nil)
+        moreWanted = loadingMore
+        refresh()
+    }
+
+    private var pauses: any PauseClock { directory?.pauses ?? clock }
+
+    /// No read has confirmed the rows. One that is out brings them back: it has not failed.
+    private func takeOutTasks(_ failure: TaskFailure? = nil) {
+        (tasks, tasksFailure, tasksAreCut) = (nil, failure, false)
+    }
+
+    private func takeOutMentions(_ failure: TaskFailure? = nil) {
+        (mentions, mentionsFailure, mentionsAreCut) = (nil, failure, false)
+        (nextCursor, moreFailed) = (nil, false)
+    }
+
+    private var isConnected: Bool { directory?.isOffline == false }
+
+    /// An answer to what was asked for before the connect: only a refusal still says something.
+    private func isOfBefore<Value>(
+        _ rows: UnconfirmedRows, _ result: Result<Value, any Error>, askedAt: Int
+    ) -> Bool {
+        guard !rows.isConfirmed(by: askedAt) else { return false }
+        if case .failure(let error) = result, Self.isRefusal(error) { refuse(askedAt: askedAt, isOfOwnRead: false) }
+        return true
     }
 
     /// The directory's lists, asked for at [askedAt], have come, the last of them at [answeredAt]: these are all the
@@ -524,7 +572,7 @@ public final class MyWorkStore {
         let result = await ask(askedAt: askedAt, by: clock.now + Self.limit) {
             try await client.taskListMine(path: .init(slug: slug)).ok.body.json.map { MyTask($0) }
         }
-        guard isHeard(result, askedAt: askedAt) else { return }
+        guard isHeard(result, askedAt: askedAt), !isOfBefore(unconfirmedTasks, result, askedAt: askedAt) else { return }
         if let due = tasksDue, askedAt > due { tasksDue = nil }
         switch result {
         case .success(let answer):
@@ -540,6 +588,7 @@ public final class MyWorkStore {
             var seen: Set<String> = []
             tasks = kept.filter { seen.insert($0.id).inserted }
             tasksFailure = nil
+            unconfirmedTasks.settle()
             let wasRefused = isRefused
             letIn(askedAt)
             // A read that is out and older than the refusal brings nothing.
@@ -548,6 +597,7 @@ public final class MyWorkStore {
             if Self.isRefusal(error) { return refuse(askedAt: askedAt) }
             guard !isRefused, askedAt > refusedAt else { return }
             tasksFailure = TaskFailure(error)
+            if unconfirmedTasks.failed(isConnected: isConnected) { takeOutTasks(tasksFailure) }
         }
     }
 
@@ -600,7 +650,7 @@ public final class MyWorkStore {
         let end = clock.now + Self.limit
         repeat {
             let result = await page(after: cursor, askedAt: askedAt, by: end)
-            guard isHeard(result, askedAt: askedAt) else { return }
+            guard isHeard(result, askedAt: askedAt), !isOfBefore(unconfirmedMentions, result, askedAt: askedAt) else { return }
             if case .failure = result { settleMentions(askedAt) }
             switch result {
             case .success(let page):
@@ -615,6 +665,7 @@ public final class MyWorkStore {
                 if Self.isRefusal(error) { return refuse(askedAt: askedAt) }
                 guard !isRefused, isCurrentQuestion(askedAt) else { return }
                 mentionsFailure = TaskFailure(error)
+                if unconfirmedMentions.failed(isConnected: isConnected) { takeOutMentions(mentionsFailure) }
                 return
             }
         } while read < pages && cursor != nil
@@ -625,18 +676,21 @@ public final class MyWorkStore {
         pages = read
         mentionsFailure = nil
         moreFailed = false
+        unconfirmedMentions.settle()
         let wasRefused = isRefused
         letIn(askedAt)
         if wasRefused, tasks == nil, tasksRun == nil || tasksOut < refusedAt { readTasks() }
     }
 
     private func performMore() async {
-        defer { loadingMore = false }
+        let connects = connects
+        // Else another run has the press.
+        defer { if self.connects == connects { loadingMore = false } }
         guard isLive, let cursor = nextCursor else { return }
         let askedAt = SavedOrder.next()
         mentionsOut = askedAt
         let result = await page(after: cursor, askedAt: askedAt, by: clock.now + Self.limit)
-        guard isHeard(result, askedAt: askedAt) else { return }
+        guard isHeard(result, askedAt: askedAt), !isOfBefore(unconfirmedMentions, result, askedAt: askedAt) else { return }
         switch result {
         case .success(let page):
             // A loss since took the list this page would go after.
@@ -652,7 +706,9 @@ public final class MyWorkStore {
             letIn(askedAt)
         case .failure(let error):
             if Self.isRefusal(error) { return refuse(askedAt: askedAt) }
-            if isCurrentQuestion(askedAt), nextCursor == cursor { moreFailed = true }
+            guard isCurrentQuestion(askedAt), nextCursor == cursor else { return }
+            moreFailed = true
+            if unconfirmedMentions.failed(isConnected: isConnected) { takeOutMentions(TaskFailure(error)) }
         }
     }
 }

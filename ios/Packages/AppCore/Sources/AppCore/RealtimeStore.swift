@@ -517,16 +517,21 @@ public final class RealtimeStore {
         catchUps += 1
         let connection = connections
         state = .syncing
+        // The connect itself has asked for the lists, the pins and "Saved".
         var listed = true
-        if let slug = directory.workspaceSlug { listed = await directory.load(workspace: slug) }
+        if attempt == 1 {
+            listed = await directory.loadForCatchUp()
+        } else if let slug = directory.workspaceSlug {
+            listed = await directory.load(workspace: slug)
+        }
         await account?.retryAttachments()
-        // Pin lists refetch on every connect too, but a slow one must not hold the feeds' syncing state.
+        // Not awaited: a slow one must not hold the feeds' syncing state.
         for feed in directory.openFeeds {
-            feed.refetchLists()
+            if attempt > 1 { feed.refetchLists() } else { feed.saved.refetch() }
         }
         // Not awaited either: socket events, such as a lost channel, wait for this function. Its
         // failure shows on the Saved screen with its own retry.
-        directory.savedMessagesList?.refetch()
+        if attempt > 1 { directory.savedMessagesList?.refetch() }
         // Once for a connection, not for each try. The feeds read their older rows again by themselves,
         // after what the catch-up brings: live events do not wait for that.
         if feedsMissedEvents {

@@ -46,6 +46,12 @@ struct MyWorkView: View {
         .onChange(of: store.tasksFailure) { _, failure in
             if failure != nil, store.tasks != nil { announce(String(localized: "Couldn\u{2019}t refresh your tasks")) }
         }
+        .announcing(
+            whyGone: !directory.isRefused && store.tasks == nil && store.tasksFailure != nil
+                ? String(localized: "Couldn\u{2019}t load your tasks.") : nil)
+        .announcing(
+            whyGone: !directory.isRefused && store.mentions == nil && store.mentionsFailure != nil
+                ? String(localized: "Couldn\u{2019}t load your mentions.") : nil)
         .onChange(of: store.mentionsFailure) { _, failure in
             if failure != nil, store.mentions != nil {
                 announce(String(localized: "Couldn\u{2019}t refresh your mentions"))

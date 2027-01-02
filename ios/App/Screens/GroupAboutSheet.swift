@@ -33,6 +33,9 @@ struct GroupAboutSheet: View {
         }
         .presentationDetents([.medium, .large])
         .task { await model.load() }
+        .announcing(
+            whyGone: !model.isUnavailable && model.participants == nil && model.loadFailed
+                ? String(localized: "Could not load the participants.") : nil)
         .onChange(of: model.needsRead) { _, needsRead in
             if needsRead { Task { await model.load() } }
         }

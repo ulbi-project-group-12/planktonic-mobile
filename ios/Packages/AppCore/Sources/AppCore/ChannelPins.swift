@@ -111,7 +111,12 @@ public final class ChannelPins {
     }
 
     /// The server's list, newest pin first; nil until a load succeeds, and again after a refusal.
-    public private(set) var pins: [ChannelPin]?
+    public private(set) var pins: [ChannelPin]? {
+        didSet { if pins == nil { unconfirmed.settle() } }
+    }
+    @ObservationIgnored private var unconfirmed = UnconfirmedRows()
+    /// Without a connection no loss is heard.
+    @ObservationIgnored var isConnected: @MainActor () -> Bool = { true }
     public private(set) var loading = false
     public private(set) var loadFailure: WorkspaceFailure?
     /// What was not told yet, by the window of the press.
@@ -195,6 +200,29 @@ public final class ChannelPins {
         // During a pause nothing could take its place now.
         if pauseEnd == nil { drop() }
         want()
+    }
+
+    /// What was read before may name what was lost since (`UnconfirmedRows`). A read from before the connect says nothing,
+    /// and may never end: another one takes its place. [reads]: the channel can be read now.
+    func connected(reads: Bool) {
+        guard !retired else { return }
+        let goesNow = unconfirmed.connected(hasRows: pins != nil, isShown: reads && feed?.isOnScreen ?? true, on: clock) {
+            [weak self] in self?.takeOut()
+        }
+        reading?.task.cancel()
+        drop()
+        if reads, !gaveUp {
+            triesAfterRefusal = 0
+            want()
+        }
+        if goesNow { takeOut() }
+    }
+
+    /// No read has confirmed the list. One that is out brings it back.
+    private func takeOut() {
+        pins = nil
+        // Nothing is on its way that would end a spinner.
+        if !loading, loadFailure == nil { loadFailure = .unavailable }
     }
 
     /// The feed is on screen again after something only covered it.
@@ -282,6 +310,7 @@ public final class ChannelPins {
                 ?? shown.filter { $0.messageID != messageID }
         }
         pins = shown
+        unconfirmed.settle()
         loadFailure = nil
         isRefused = false
         renewTries()
@@ -320,6 +349,7 @@ public final class ChannelPins {
             refuse(WorkspaceFailure(error), askedAt: askedAt)
         } else {
             loadFailure = WorkspaceFailure(error)
+            if unconfirmed.failed(isConnected: isConnected()) { takeOut() }
         }
         tellLost(before: askedAt)
         // The list shown may be wrong, so one read follows the pause.

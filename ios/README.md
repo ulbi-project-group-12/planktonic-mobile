@@ -191,7 +191,7 @@ sheets keep their system backgrounds, so Liquid Glass applies with no extra code
   "you are out". In a private one its admins invite, see and revoke pending invitations and remove members, and
   everyone can leave. What is offered follows the server's `canInvite` and `canRemove`, never a role: a workspace
   owner who is a plain member of the channel has no such right.
-- It is read when it opens, after each change made in it, after `channel:changed`, `channel:updated` and a reconnect. The
+- It is read when it opens, after each change made in it, after `channel:changed`, `channel:updated` and a connect. The
   server tells nobody that somebody else joined or was removed; the next read shows it. An answer asked for before
   a change or a refusal is dropped. A 403 takes the controls and the invitations off at once, a 403 or 404
   of the channel everything; only an answer asked for later brings them back. After "not found" the lists are
@@ -523,6 +523,10 @@ Live updates (UL-506) come over Socket.IO. The client is our own, in AppCore, ra
 **Catch-up**
 
 - Socket.IO delivers at most once and keeps nothing for an absent client. So after every CONNECT, `RealtimeStore` reloads the lists and asks each open feed for what came after its last message (`afterSeq`).
+- **Lists** (UL-1121, the web's UL-1113) wait for no catch-up: the connect itself (`ChannelDirectory.noteConnected`) asks for the chats and projects, Saved, the pins of the open channels, My work, the opened task lists, the search with its people, and the open sheets "About channel" and "New message" (`ReadsOnConnect`). A read from before the connect is replaced, and its answer confirms nothing. Old rows wait two seconds for the new answer, counted from the first connect since the last good read, and go at once when the read fails (`UnconfirmedRows`). The pins of a channel that is off screen go at the connect itself; any other list that is not on screen (the closed Saved sheet, another section) keeps its rows for the same two seconds at most. They come back with as many pages as there were. The next good read brings them back; a live event never does. Without a connection they stay until a read fails.
+  - The chats and projects are only hidden (`listsAreHidden`), and a failure without a connection does not hide them: an open channel keeps its name, the badge its count, and a picked project or target stays picked. Nothing says "no channels" meanwhile. An open task card keeps the row that it was opened from.
+  - Typed text, unsent messages and requests that are out are not touched. A 429 holds back the lists of Saved and pins also here: the rows go after two seconds, and come back with the read after the pause.
+  - The feed, a thread, the task card and its pickers keep what they show; so does the workspace switcher, as on the web.
 - Then the newest page is fetched again, so edits and deletions made meanwhile show too. The merge keeps the higher `version`, so it never undoes a live edit.
 - The open Saved list fetches the page span already on screen again. It applies live edits, deletions and channel-access losses to the whole span before replacing the rows, so events between two page answers are not undone.
 - The other loaded rows, an open place in the history above all, are read again once per connection (UL-831), page by page beside the live events. They change in place, so the list does not move, and a message missing from the answer stays: only `deletedAt` deletes. A failure is tried again after a growing pause, up to a minute. A new disconnect, leaving the channel, another window or a sign-out ends it.

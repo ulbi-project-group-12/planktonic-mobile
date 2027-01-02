@@ -42,6 +42,8 @@ struct ForwardSheet: View {
         .onChange(of: model.hidden) { _, hidden in
             if let hidden { announce(String(localized: text(of: hidden))) }
         }
+        .announcing(
+            whyGone: model.targetsFailure.map { String(localized: WorkspaceFailureText.message(of: $0)) })
         .onChange(of: model.copy != nil) { _, done in
             if done { announce(String(localized: "Message forwarded")) }
         }
@@ -126,6 +128,9 @@ struct ForwardSheet: View {
             Section {
                 if model.isRefused {
                     Text("Workspace not found").foregroundStyle(.secondary)
+                } else if let failure = model.targetsFailure {
+                    WorkspaceFailureText(failure: failure)
+                    Button("Try again") { Task { await model.reloadTargets() } }
                 } else if model.loadingTargets {
                     Text("Loading channels\u{2026}").foregroundStyle(.secondary)
                 } else {

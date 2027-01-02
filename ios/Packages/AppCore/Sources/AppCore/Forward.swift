@@ -343,6 +343,14 @@ public final class ForwardMessage: Identifiable {
         refused[id.lowercased()].map { !directory.listsAnswered(after: $0) } ?? false
     }
 
+    /// No lists have confirmed the targets since a connect: none is shown, and nothing goes out. The choice and the note stay.
+    public var targetsAreHidden: Bool { directory.listsAreHidden }
+
+    /// Why `targets` cannot be shown.
+    public var targetsFailure: WorkspaceFailure? { targetsAreHidden ? directory.loadFailure : nil }
+
+    public func reloadTargets() async { await directory.reload() }
+
     /// The project channels of [targets], by project.
     public func projects(of targets: [ForwardTarget]) -> [ForwardProject] {
         var keys: [String: Set<String>] = [:]
@@ -360,18 +368,19 @@ public final class ForwardMessage: Identifiable {
 
     /// The targets the search leaves on screen.
     public var targets: [ForwardTarget] {
+        guard !targetsAreHidden else { return [] }
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return offered.targets }
         return offered.targets.filter { $0.label.localizedStandardContains(needle) }
     }
 
     /// Public channels were left out because the source is not public.
-    public var hidesPublic: Bool { offered.hidesPublic }
+    public var hidesPublic: Bool { !targetsAreHidden && offered.hidesPublic }
 
     public var isRefused: Bool { directory.isRefused }
 
-    /// The lists of the workspace have not been read yet.
-    public var loadingTargets: Bool { !directory.hasLists(ticket) }
+    /// The lists of the workspace have not been read yet, or not since a connect.
+    public var loadingTargets: Bool { !directory.hasLists(ticket) || targetsAreHidden }
 
     /// The chosen target, while it is still one: an archived or lost channel is not.
     public var target: ForwardTarget? { offered.targets.first { $0.id.lowercased() == pickedID } }
@@ -395,7 +404,7 @@ public final class ForwardMessage: Identifiable {
 
     public var canSubmit: Bool {
         !sending && copy == nil && !noteTooLong && sourceReadable && !originalGone && current.deletedAt == nil
-            && target != nil
+            && target != nil && !targetsAreHidden
     }
 
     public func pick(_ id: String) {

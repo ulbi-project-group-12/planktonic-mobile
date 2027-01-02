@@ -959,6 +959,9 @@ private struct PinnedMessagesSheet: View {
         }
         .presentationDetents([.medium, .large])
         .task { await pins.load() }
+        .announcing(
+            whyGone: pins.pins == nil && pins.loadFailure != nil
+                ? String(localized: "Couldn't load the pinned messages.") : nil)
         .modifier(PinNotices(pins: pins, window: window, shows: true))
     }
 

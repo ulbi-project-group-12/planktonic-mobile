@@ -133,7 +133,7 @@ public final class ChannelDirectory {
     /// The notification centre (UL-670) is of the sign-in, not of a workspace.
     private var keptNotifications: NotificationCenterStore?
     /// The same as `disconnected`, but it ends with the connect itself.
-    @ObservationIgnored private var isOffline = false
+    @ObservationIgnored private(set) var isOffline = false
 
     /// Told of the channels (lowercased ids) as they are forgotten: `RealtimeStore` has events waiting for them.
     @ObservationIgnored var forgotten: @MainActor (Set<String>) -> Void = { _ in }
@@ -199,7 +199,14 @@ public final class ChannelDirectory {
     @ObservationIgnored private var listings: [String: Int] = [:]
     /// See `changeCount`.
     private var changeCounts: [String: Int] = [:]
-    private var reconnects = 0
+    /// The screens with a list of their own, as long as they are open.
+    @ObservationIgnored private var screens: [Screen] = []
+    private struct Screen { weak var reader: (any ReadsOnConnect)? }
+
+    func tellOfConnects(_ reader: any ReadsOnConnect) {
+        screens.removeAll { $0.reader == nil }
+        screens.append(Screen(reader: reader))
+    }
     /// The number of the last removal of any channel.
     @ObservationIgnored private(set) var removalCount = 0
     /// The new group being created in each workspace, by slug, and the sign-in it is of (UL-1060). It outlives
@@ -242,6 +249,7 @@ public final class ChannelDirectory {
     /// Asked for again within this time, the pause doubles.
     private static let settleBackoffWindow: Duration = .seconds(120)
     private let clock: any PauseClock
+    var pauses: any PauseClock { clock }
     /// For the files attached in the composers (UL-614).
     private let uploads: UploadSupport
     /// Archived project channels by lowercased id. They stay out of the sidebar, but an open one
@@ -355,6 +363,7 @@ public final class ChannelDirectory {
         listSources = [:]
         ledgers = [:]
         dropWantedReload()
+        forgetDoubt()
         archivedChannels = []
         listedChannels = [:]
         search?.retire()
@@ -367,6 +376,8 @@ public final class ChannelDirectory {
         presence = requestTicket().map { WorkspacePresence(directory: self, ticket: $0) }
         search?.onRefused = workspaceRefused()
         search?.watch = refusalWatch
+        search?.clock = clock
+        search?.isConnected = isConnected
         if followsPresence { presence?.load() }
         loadedSlug = nil
         loadFailure = nil
@@ -637,6 +648,10 @@ public final class ChannelDirectory {
             presence?.listsLoaded(gone: gone, askedAt: askedAt, isLive: followsPresence)
             loadedSlug = slug
             loadFailure = nil
+            if unconfirmed.isConfirmed(by: askedAt) {
+                unconfirmed.settle()
+                listsAreHidden = false
+            }
             tellLists(lost: Set(lost.map { $0.lowercased() }))
             // Not let in: a refusal came while they were on their way, and has had them asked for once more.
             // What was held is not only of this workspace's refusal: these lists may tell where an old message belongs.
@@ -655,6 +670,8 @@ public final class ChannelDirectory {
             // Cancelled (a workspace switch, a refresh gesture let go): not a failure to show.
             guard !Task.isCancelled, !Self.isCancellation(error) else { return false }
             loadFailure = WorkspaceFailure(error)
+            // Without a connection they stay, unlike other lists: what the phone knows of the chats has to do then.
+            if unconfirmed.isInDoubt, unconfirmed.isConfirmed(by: askedAt) { hideLists() }
             return false
         }
     }
@@ -729,6 +746,7 @@ public final class ChannelDirectory {
             },
             onDoubt: { [weak self] newest in self?.noteDoubt(id, newest: newest) },
             onChanged: { [weak self] message in self?.savedMessagesList?.applyMessage(message) })
+        feed.pins.isConnected = isConnected
         feed.isRemoved = { [weak self] in self?.removed.contains(id) ?? false }
         feed.onRefused = { [weak self] refusal in
             guard let self else { return }
@@ -808,17 +826,24 @@ public final class ChannelDirectory {
 
     func noteReconnected() {
         disconnected = false
-        reconnects += 1
         lostChannels.noteConnected()
         for feed in feeds.values { feed.noteReconnected() }
-        tasks?.refresh()
     }
 
-    /// The socket is up. What the feeds do waits for the catch-up (`noteReconnected`); the notifications wait for nothing.
+    /// The socket is up. What the feeds do waits for the catch-up (`noteReconnected`). The lists wait for nothing: their old
+    /// rows have two seconds from now (`UnconfirmedRows`).
     func noteConnected() {
         isOffline = false
         notifications?.connected()
+        connectLists()
+        savedMessagesList?.connected()
+        tasks?.connected()
+        search?.connected()
+        for screen in screens { screen.reader?.connected() }
+        for feed in feeds.values { feed.pins.connected(reads: feed.canSend) }
     }
+
+    private var isConnected: @MainActor () -> Bool { { [weak self] in self?.isOffline == false } }
 
     /// Connected, and `presence:changed` is handled from here on.
     func followPresence() {
@@ -908,9 +933,9 @@ public final class ChannelDirectory {
         filterChannels.mapValues { $0.filter { !hidesName($0.id) } }
     }
 
-    /// What a search can be narrowed to. Nil while the workspace is refused: that takes no filter away, and the end of it is a
-    /// change also when nothing is on offer then.
-    public var searchOffer: [String: [ChannelSummary]]? { isRefused ? nil : searchableChannels }
+    /// What a search can be narrowed to. Nil while the workspace is refused or the lists are hidden: that takes no filter away,
+    /// and the end of it is a change also when nothing is on offer then.
+    public var searchOffer: [String: [ChannelSummary]]? { isRefused || listsAreHidden ? nil : searchableChannels }
 
     /// "Try again" of a screen about a closed channel: only a read of its feed opens it, or of the lists without one.
     func reopen(_ channelID: String) async {
@@ -1009,7 +1034,7 @@ public final class ChannelDirectory {
                 guard let self else { return ChannelSavedMessages(client: client, channelID: channelID) }
                 return savedStore(for: channelID)
             }, allSaves: { [weak self] in self.map { Array($0.savedStores.values) } ?? [] }, seen: noteSeen)
-        (list.onRefused, list.watch) = (workspaceRefused(), refusalWatch)
+        (list.onRefused, list.watch, list.isConnected) = (workspaceRefused(), refusalWatch, isConnected)
         savedMessagesList = list
         return list
     }
@@ -1661,9 +1686,9 @@ public final class ChannelDirectory {
     func isCurrent(_ ticket: RequestTicket) -> Bool { isSameSignIn(ticket) && scope == ticket.scope }
 
     /// The failed load to tell about: the lists on screen are not this workspace's answer, or
-    /// there is nothing on screen. A row added here (`noteOpened`) is no answer.
+    /// there is nothing on screen, or nothing is shown (`listsAreHidden`). A row added here (`noteOpened`) is no answer.
     public var visibleLoadFailure: WorkspaceFailure? {
-        loadedSlug != workspaceSlug || isEmpty ? loadFailure : nil
+        loadedSlug != workspaceSlug || isEmpty || listsAreHidden ? loadFailure : nil
     }
 
     /// `channel:removed` came for the channel, or the reader left it. A channel that a list only lacks
@@ -1730,6 +1755,52 @@ public final class ChannelDirectory {
             }
         }
     }
+
+    /// No lists have confirmed the chats and projects since a connect (`UnconfirmedRows`). They are kept: an open conversation
+    /// keeps its name, and nothing is sent or dropped by it. But none is offered until lists asked for since have come, and
+    /// nothing says that there are none.
+    public private(set) var listsAreHidden = false
+    @ObservationIgnored private var unconfirmed = UnconfirmedRows()
+    /// The load that the last connect began. Its catch-up waits for it instead of beginning another one.
+    @ObservationIgnored private var connectLoad: (slug: String, task: Task<Bool, Never>)?
+
+    private func connectLists() {
+        guard let slug = workspaceSlug else { return }
+        // A conversation can be here without any lists (`noteOpened`).
+        _ = unconfirmed.connected(hasRows: (loadedSlug == slug || !isEmpty) && !listsAreHidden, on: clock) { [weak self] in
+            self?.hideLists()
+        }
+        connectLoad?.task.cancel()
+        connectLoad = (slug, Task { [weak self] in
+            guard !Task.isCancelled, let self, workspaceSlug == slug else { return false }
+            return await load(workspace: slug)
+        })
+    }
+
+    /// The lists for the first catch-up of a connection. False: see `load`.
+    func loadForCatchUp() async -> Bool {
+        guard let slug = workspaceSlug else { return true }
+        guard let begun = connectLoad, begun.slug == slug else { return await load(workspace: slug) }
+        connectLoad = nil
+        return await begun.task.value
+    }
+
+    private func hideLists() {
+        unconfirmed.settle()
+        listsAreHidden = true
+    }
+
+    /// Of another workspace, or of none.
+    private func forgetDoubt() {
+        unconfirmed.settle()
+        listsAreHidden = false
+        connectLoad?.task.cancel()
+        connectLoad = nil
+    }
+
+    /// What the lists of chats and projects show.
+    public var shownProjects: [ProjectChannels] { listsAreHidden ? [] : chatProjects }
+    public var shownConversations: [Conversation] { listsAreHidden ? [] : conversations }
 
     /// The server refused to make a channel in a project of the workspace on screen: what it said counts until lists
     /// asked for from now on. The load starts here and at once, which drops every answer asked for earlier.
@@ -1883,8 +1954,8 @@ public final class ChannelDirectory {
     }
 
     /// Grows when something about the channel may have changed for its members (`channel:changed`,
-    /// `channel:updated`, a reconnect): "About channel" reads again.
-    func changeCount(of channelID: String) -> Int { (changeCounts[channelID.lowercased()] ?? 0) + reconnects }
+    /// `channel:updated`): "About channel" reads again. Of a connect it hears itself (`ReadsOnConnect`).
+    func changeCount(of channelID: String) -> Int { changeCounts[channelID.lowercased()] ?? 0 }
 
     func noteChanged(_ channelID: String) { changeCounts[channelID.lowercased(), default: 0] += 1 }
 
@@ -1923,6 +1994,7 @@ public final class ChannelDirectory {
         listSources = [:]
         ledgers = [:]
         dropWantedReload()
+        forgetDoubt()
         archivedChannels = []
         listedChannels = [:]
         search?.retire()

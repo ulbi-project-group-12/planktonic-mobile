@@ -46,7 +46,7 @@ struct TasksRootView: View {
                         .navigationTitle(directory.projects.first { $0.key == key }?.name ?? key)
                         .toolbarTitleMenu {
                             Picker("Project", selection: picked(slug, key)) {
-                                ForEach(directory.projects) { project in
+                                ForEach(directory.listsAreHidden ? [] : directory.projects) { project in
                                     Text(verbatim: project.name).tag(project.key)
                                 }
                             }
@@ -61,6 +61,10 @@ struct TasksRootView: View {
                                 .disabled(store.lists[key]?.items == nil)
                             }
                         }
+                } else if directory.listsAreHidden {
+                    HiddenLists(directory: directory)
+                        .padding()
+                        .navigationTitle(AppSection.tasks.title)
                 } else {
                     ScrollView {
                         ContentUnavailableView("No projects yet", systemImage: AppSection.tasks.systemImage)
@@ -97,10 +101,20 @@ struct TasksRootView: View {
             .padding(.vertical, 8)
             .background(.bar)
         }
+        // Here, where it is mounted before the lists go.
+        .announcing(hiddenListsOf: directory, isShown: showsHiddenLists)
         // A task opened from elsewhere brings its project along, so "back" shows its list.
         .onChange(of: navigation.tasksPath.last?.projectKey, initial: true) { _, project in
             if let project, let slug = workspaces.currentSlug { navigation.taskProjects[slug] = project }
         }
+    }
+
+    /// `HiddenLists` is on screen, and no sheet over it.
+    private var showsHiddenLists: Bool {
+        guard navigation.section == .tasks, navigation.tasksSegment == .projects, !navigation.feedIsCovered,
+            directory.listsAreHidden, let slug = workspaces.currentSlug
+        else { return false }
+        return navigation.taskProject(in: slug, of: directory.projectKeys) == nil
     }
 
     private func picked(_ slug: String, _ key: String) -> Binding<String> {
@@ -171,10 +185,11 @@ private struct TaskListView: View {
         }
     }
 
+    /// Rows that are gone are not a wish to close the card that is open beside them.
     private var selection: Binding<TaskRoute?> {
         Binding(
             get: { navigation.tasksPath.last },
-            set: { navigation.tasksPath = $0.map { [$0] } ?? [] })
+            set: { if $0 != nil || store.rows(projectKey) != nil { navigation.tasksPath = $0.map { [$0] } ?? [] } })
     }
 }
 
@@ -577,6 +592,8 @@ struct NewTaskSheet: View {
         .interactiveDismissDisabled(!model.canClose)
         .onAppear { titleFocused = !model.isFromMessage }
         .onDisappear { model.close() }
+        .announcing(
+            whyGone: model.projectsFailure.map { String(localized: WorkspaceFailureText.message(of: $0)) })
         .onChange(of: model.block) { _, block in
             if let block { AccessibilityNotification.Announcement(String(localized: text(block))).post() }
         }
@@ -655,12 +672,17 @@ struct NewTaskSheet: View {
 
     private var projectSection: some View {
         Section {
-            if model.projects.isEmpty {
+            if let failure = model.projectsFailure {
+                WorkspaceFailureText(failure: failure)
+                Button("Try again") { Task { await model.reloadProjects() } }
+            } else if model.isLoadingProjects {
+                ProgressView().frame(maxWidth: .infinity)
+            } else if model.projects.isEmpty {
                 Text("There is no project in this workspace where you can create tasks.").foregroundStyle(.secondary)
             } else {
                 Picker("Project", selection: Binding(get: { model.projectKey }, set: { model.pick($0) })) {
                     if model.projectKey == nil { Text("Select a project").tag(String?.none) }
-                    ForEach(model.projects) { project in
+                    ForEach(model.offeredProjects) { project in
                         Text(verbatim: "\(project.key) \u{2014} \(project.name)").tag(Optional(project.key))
                     }
                 }

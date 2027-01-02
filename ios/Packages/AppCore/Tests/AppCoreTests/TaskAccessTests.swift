@@ -429,7 +429,7 @@ struct TaskAccessTests {
         #expect(store.columns["WEB"]?.failure == .forbidden && store.people["WEB"]?.failure == .forbidden)
         switch how {
         case .card: store.readCard(web)
-        case .reconnect: store.refresh()
+        case .reconnect: store.connected()
         case .event: await world.membership("added")
         case .lists:
             await world.directory.reload()
@@ -943,7 +943,7 @@ struct TaskAccessTests {
         let before = await world.server.count(listPath)
         switch how {
         case .lists: await world.directory.reload()
-        case .reconnect: store.refresh()
+        case .reconnect: store.connected()
         case .event: await world.membership("added")
         case .screen: store.reopen("WEB")
         case .mine: await store.myWork.readTasks().value
@@ -1698,7 +1698,7 @@ private final class AccessChaos {
         case 7:
             log.append("\(step) reconnect")
             closings = 0
-            store.refresh()
+            store.connected()
         case 8, 9:
             log.append("\(step) read")
             closings = 0
