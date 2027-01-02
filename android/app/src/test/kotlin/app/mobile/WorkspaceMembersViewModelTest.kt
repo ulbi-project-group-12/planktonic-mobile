@@ -2,7 +2,9 @@ package app.mobile
 
 import app.mobile.chats.OpenResult
 import app.mobile.push.PendingPushOpen
+import app.mobile.tasks.Place
 import app.mobile.ui.workspace.MemberConversation
+import app.mobile.ui.workspace.ShownMembers
 import app.mobile.ui.workspace.WorkspaceMembersViewModel
 import app.mobile.workspace.WorkspaceMember
 import app.mobile.workspace.WorkspaceRole
@@ -43,7 +45,7 @@ class WorkspaceMembersViewModelTest {
             runCurrent()
             model.show()
             runCurrent()
-            assertEquals(4, model.state.value.people?.size)
+            assertEquals(4, model.shown.value.state.people?.size)
             world.asked.clear()
             test(world, model)
         } finally {
@@ -60,7 +62,7 @@ class WorkspaceMembersViewModelTest {
     fun aMessageOpensTheConversationOnce() = screen { world, model ->
         // It is in the list before the next read of that answers.
         world.held += setOf("direct", "chats")
-        repeat(2) { model.message(bob) }
+        repeat(2) { model.message(world.team, bob) }
         runCurrent()
         assertEquals(MemberConversation.Opening, model.conversation.value)
         assertNull(waiting)
@@ -76,7 +78,7 @@ class WorkspaceMembersViewModelTest {
     @Test
     fun aNewerWishWins() = screen { world, model ->
         world.held += "direct"
-        model.message(bob)
+        model.message(world.team, bob)
         runCurrent()
         openings.openings.ask()
         world.release("direct")
@@ -92,7 +94,7 @@ class WorkspaceMembersViewModelTest {
             { world, _ -> world.signOut() },
         )) screen { world, model ->
             world.held += "direct"
-            model.message(bob)
+            model.message(world.team, bob)
             runCurrent()
             leave(world, model)
             runCurrent()
@@ -106,7 +108,7 @@ class WorkspaceMembersViewModelTest {
     @Test
     fun anAnswerFromBeforeARefusalOpensNothing() = screen { world, model ->
         world.held += "direct"
-        model.message(bob)
+        model.message(world.team, bob)
         runCurrent()
         world.refuseElsewhere()
         world.conversations.refresh("team")
@@ -120,18 +122,18 @@ class WorkspaceMembersViewModelTest {
     fun whyAConversationDidNotOpenIsTold() = screen { world, model ->
         world.fail("direct", ConnectException("refused"), httpError(500))
         for (result in listOf(OpenResult.Offline, OpenResult.Unavailable)) {
-            model.message(bob)
+            model.message(world.team, bob)
             runCurrent()
             assertEquals(MemberConversation.Failed(result), model.conversation.value)
         }
         assertEquals(0, world.count("people"))
         // Somebody who is out of the workspace: the list is read again, and the workspace stays.
         world.roles -= "Bob"
-        model.message(bob)
+        model.message(world.team, bob)
         runCurrent()
         assertEquals(MemberConversation.Failed(OpenResult.Forbidden), model.conversation.value)
         assertEquals(1, world.count("people"))
-        assertEquals(3, model.state.value.people?.size)
+        assertEquals(3, model.shown.value.state.people?.size)
         assertFalse(world.closed.isRefusedWorkspace("team"))
         assertNull(waiting)
     }
@@ -141,25 +143,47 @@ class WorkspaceMembersViewModelTest {
         world.held += "people"
         world.workspaces.select("other")
         runCurrent()
-        assertNull(model.state.value.people)
+        assertNull(model.shown.value.state.people)
         model.show()
         runCurrent()
         assertEquals(1, world.count("people", "other"))
         world.signOut()
         runCurrent()
         assertNull(model.place.value)
-        assertNull(model.state.value.people)
+        assertNull(model.shown.value.state.people)
+    }
+
+    /** The rows or the question of "team" are still on screen, and "other" is open already, with the same people and the same rights. */
+    @Test
+    fun whatIsPressedInOneWorkspaceIsNotDoneInTheNext() = screen { world, model ->
+        world.workspaces.select("other")
+        runCurrent()
+        model.show()
+        runCurrent()
+        assertEquals(ShownMembers(world.other, world.members.state(world.other).value), model.shown.value)
+        assertTrue(model.shown.value.state.people!!.any { it.userId == bob.userId })
+        world.asked.clear()
+        for (press in listOf<(Place) -> Unit>({ model.remove(it, bob.userId) }, { model.setRole(it, bob.userId, WorkspaceRole.ADMIN) }, { model.message(it, bob) }, model::refresh)) {
+            press(world.team)
+            runCurrent()
+            assertEquals(emptyList<String>(), world.asked.map { "${it.name} ${it.slug}" })
+            assertNull(model.conversation.value)
+        }
+        // The same of the one that is open.
+        model.setRole(world.other, bob.userId, WorkspaceRole.ADMIN)
+        runCurrent()
+        assertEquals(1, world.count("role", "other"))
     }
 
     @Test
     fun theWishIsTakenOnceAndGoesWithTheWorkspace() = screen { world, model ->
         world.fail("remove", ConnectException("refused"))
-        model.remove(bob.userId)
+        model.remove(world.team, bob.userId)
         runCurrent()
-        assertNotNull(model.state.value.notice)
+        assertNotNull(model.shown.value.state.notice)
         model.wishOpen()
         runCurrent()
-        assertNull(model.state.value.notice)
+        assertNull(model.shown.value.state.notice)
         assertTrue(model.takeWish())
         assertFalse(model.takeWish())
         model.wishOpen()

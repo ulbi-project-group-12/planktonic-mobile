@@ -351,6 +351,24 @@ class WorkspaceMembersScreenTest {
         node("general").assertIsDisplayed()
     }
 
+    /** As long as the shell has not closed the list: the next workspace has the same person, and the question was not about that one. */
+    @Test
+    fun theQuestionGoesWithItsWorkspace() {
+        val world = MembersWorld(CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher()))
+        runBlocking { world.workspaces.refresh() }
+        val model = WorkspaceMembersViewModel(world.workspaces, world.members, world.conversations, PendingPushOpen(), world.tokens.signIns)
+        world.members.show(world.other)
+        compose.setContent { AppTheme { WorkspaceMembersRoute(model, onBack = {}) } }
+        menuOf("Bob").performClick()
+        node("Remove").performClick()
+        node("Remove from the workspace?").assertIsDisplayed()
+        runBlocking { world.workspaces.select("other") }
+        compose.waitForIdle()
+        assertEquals(world.other, model.shown.value.place)
+        node("Bob").assertIsDisplayed()
+        node("Remove from the workspace?").assertDoesNotExist()
+    }
+
     @Test
     fun theMenuOfTheWorkspacesOffersIt() {
         var wishes = 0

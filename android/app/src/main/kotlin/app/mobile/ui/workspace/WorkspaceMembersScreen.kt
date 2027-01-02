@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -75,7 +76,7 @@ class WorkspaceMembersActions(
 /** [WorkspaceMembersScreen] of the workspace that is open. */
 @Composable
 fun WorkspaceMembersRoute(viewModel: WorkspaceMembersViewModel, onBack: (() -> Unit)?) {
-    val state by viewModel.state.collectAsStateWithLifecycle()
+    val shown by viewModel.shown.collectAsStateWithLifecycle()
     val viewerId by viewModel.viewerId.collectAsStateWithLifecycle()
     val conversation by viewModel.conversation.collectAsStateWithLifecycle()
     val place by viewModel.place.collectAsStateWithLifecycle()
@@ -87,13 +88,22 @@ fun WorkspaceMembersRoute(viewModel: WorkspaceMembersViewModel, onBack: (() -> U
             if (activity?.isChangingConfigurations != true) viewModel.leave()
         }
     }
-    WorkspaceMembersScreen(
-        state,
-        viewerId,
-        conversation,
-        WorkspaceMembersActions(onRefresh = viewModel::refresh, onMessage = viewModel::message, onSetRole = viewModel::setRole, onRemove = viewModel::remove),
-        onBack,
-    )
+    val at = shown.place
+    // An open question or menu is of one workspace, also when the next one has the same person.
+    key(at) {
+        WorkspaceMembersScreen(
+            shown.state,
+            viewerId,
+            conversation,
+            WorkspaceMembersActions(
+                onRefresh = { viewModel.refresh(at) },
+                onMessage = { viewModel.message(at, it) },
+                onSetRole = { userId, role -> viewModel.setRole(at, userId, role) },
+                onRemove = { viewModel.remove(at, it) },
+            ),
+            onBack,
+        )
+    }
 }
 
 /** Who is in the workspace, with their roles, and a menu for what the reader may do with each (UL-627). */

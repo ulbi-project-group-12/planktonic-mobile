@@ -37,6 +37,9 @@ sealed interface MemberConversation {
     data class Failed(val result: OpenResult) : MemberConversation
 }
 
+/** What the list shows, with the place that it is of: one value, so that no row is ever taken for one of another workspace. */
+data class ShownMembers(val place: Place? = null, val state: WorkspaceMembersState = WorkspaceMembersState())
+
 /** The people of the workspace that is open (UL-627). What the screen shows is in [WorkspaceMembersRepository]. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
@@ -53,8 +56,8 @@ class WorkspaceMembersViewModel @Inject constructor(
     val place: StateFlow<Place?> = combine(signIns.changes, workspaces.current.map { it?.slug }.distinctUntilChanged()) { signIn, slug -> if (signIn == null || slug == null) null else Place(signIn, slug) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    val state: StateFlow<WorkspaceMembersState> = place.flatMapLatest { it?.let(members::state) ?: flowOf(WorkspaceMembersState()) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, WorkspaceMembersState())
+    val shown: StateFlow<ShownMembers> = place.flatMapLatest { at -> if (at == null) flowOf(ShownMembers()) else members.state(at).map { ShownMembers(at, it) } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ShownMembers())
 
     /** The reader's own id, null while it is not known. */
     val viewerId: StateFlow<String?> get() = signIns.user
@@ -93,17 +96,20 @@ class WorkspaceMembersViewModel @Inject constructor(
         return { members.hide(shown) }
     }
 
-    fun refresh() = on(members::refresh)
-    fun setRole(userId: String, role: WorkspaceRole) = on { members.setRole(it, userId, role) }
-    fun remove(userId: String) = on { members.remove(it, userId) }
+    // Each with the place of the [shown] rows that were pressed: they stay on screen for a moment after a switch, and the next workspace can have the same people.
 
-    private fun on(act: (Place) -> Unit) {
-        place.value?.let(act)
+    fun refresh(at: Place?) = on(at, members::refresh)
+    fun setRole(at: Place?, userId: String, role: WorkspaceRole) = on(at) { members.setRole(it, userId, role) }
+    fun remove(at: Place?, userId: String) = on(at) { members.remove(it, userId) }
+
+    private fun on(at: Place?, act: (Place) -> Unit) {
+        if (at != null && at == place.value) act(at)
     }
 
     /** Opens the direct message with [person], as "New message" does. */
-    fun message(person: WorkspaceMember) {
-        val at = place.value ?: return
+    fun message(at: Place?, person: WorkspaceMember) = on(at) { ask(it, person) }
+
+    private fun ask(at: Place, person: WorkspaceMember) {
         if (conversationState.value == MemberConversation.Opening) return
         conversationState.value = MemberConversation.Opening
         val wish = openings.ask()
