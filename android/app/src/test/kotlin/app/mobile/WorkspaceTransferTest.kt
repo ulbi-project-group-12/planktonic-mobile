@@ -592,6 +592,7 @@ class WorkspaceTransferTest {
         world { world ->
             loseTransfer(world)
             world.fail("transfer", refusal(403, "auth.reauth_required"))
+            world.held += "people"
             press(world)
             world.members.endTransfer(world.team)
             runCurrent()
