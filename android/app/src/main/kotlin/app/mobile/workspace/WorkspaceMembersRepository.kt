@@ -158,7 +158,6 @@ class WorkspaceMembersRepository @Inject constructor(
             endRead(one)
             one.doubt.settle()
             one.dropRows()
-            one.lostRemovals.clear()
             one.state.update { it.copy(notice = null, failure = MembersFailure.WORKSPACE_GONE) }
         }
         if (!one.isShut || one.isRefused) return
@@ -175,12 +174,11 @@ class WorkspaceMembersRepository @Inject constructor(
 
     /** The screen is opened anew: what an earlier visit was told is over. */
     fun start(place: Place): Unit = synchronized(lock) {
-        if (signIns.current == place.signIn) keptOf(place).state.update { it.copy(notice = null) }
+        keptOf(place).state.update { it.copy(notice = null) }
     }
 
     /** The list came on screen; it is read, whatever is here. */
     fun show(place: Place): Unit = synchronized(lock) {
-        if (signIns.current != place.signIn) return
         val one = keptOf(place)
         one.screens += 1
         if (one.reading == null) read(one)
@@ -367,7 +365,6 @@ class WorkspaceMembersRepository @Inject constructor(
         val refusal = answer?.exceptionOrNull()?.let(::ProjectRefusal)
         write {
             synchronized(lock) {
-                if (!one.isCurrent) return@synchronized
                 checkWorkspace(one)
                 one.state.update { it.copy(busy = null) }
                 // Refused since the press: the word is of another time, and the people are read again, or will be.
@@ -387,7 +384,6 @@ class WorkspaceMembersRepository @Inject constructor(
     }
 
     private fun dropPerson(one: Kept, userId: String) {
-        one.lostRemovals -= userId
         one.state.update { now -> now.copy(people = now.people?.filterNot { it.userId == userId }) }
     }
 

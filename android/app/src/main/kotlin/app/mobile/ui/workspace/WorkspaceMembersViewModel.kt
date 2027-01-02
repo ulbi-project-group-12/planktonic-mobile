@@ -117,10 +117,8 @@ class WorkspaceMembersViewModel @Inject constructor(
     }
 
     private suspend fun opened(at: Place, person: WorkspaceMember, channelId: String, sent: ConversationRepository.Asked, wish: Int) {
-        fun mayBring() = conversations.mayBring(at.slug, channelId, sent)
         conversationState.value = null
-        if (!mayBring()) return
-        conversations.noteSeen(channelId)
+        // False when the reader is out of it again, or the workspace was refused since.
         val isThere = try {
             conversations.addCreated(at.slug, channelId, ConversationKind.DIRECT, person.name, asked = sent, isFound = true)
         } catch (cancelled: CancellationException) {
@@ -129,7 +127,7 @@ class WorkspaceMembersViewModel @Inject constructor(
             // It exists on the server; the list brings it.
             true
         }
-        if (isThere) openings.offer(ChannelOpening(channelId, at.signIn, at.slug, wish, yields = true, isWanted = ::mayBring))
+        if (isThere) openings.offer(ChannelOpening(channelId, at.signIn, at.slug, wish, yields = true, isWanted = { conversations.mayBring(at.slug, channelId, sent) }))
         // Not in this job, which ends with the screen that the conversation takes the place of.
         viewModelScope.launch {
             signIns.boundOr(Unit, at.signIn) {

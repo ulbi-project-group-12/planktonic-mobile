@@ -166,7 +166,7 @@ fun WorkspaceMembersScreen(state: WorkspaceMembersState, viewerId: String?, conv
         if (people != null) wasRead = true
         if (wasRead && !mayRemove) asked = null
     }
-    if (person != null && mayRemove) {
+    if (person != null) {
         ConfirmDialog(
             stringResource(R.string.members_remove_title),
             stringResource(R.string.members_remove_body, person.name),

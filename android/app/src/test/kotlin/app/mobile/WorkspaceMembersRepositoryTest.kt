@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -238,6 +239,35 @@ class WorkspaceMembersRepositoryTest {
         world.release("people")
         runCurrent()
         assertFalse("Bob MEMBER" in world.rows()!!)
+        later(60_000)
+        assertNotNull("read in time", world.rows())
+    }
+
+    /** The connect comes at any moment of the answer of before, also too late to stop it. */
+    @Test
+    fun anAnswerThatMeetsTheConnectConfirmsNothing() {
+        var met = 0
+        for (moment in 1..40) world { world ->
+            world.held += "people"
+            world.members.refresh(world.team)
+            runCurrent()
+            val old = world.asked.last { it.name == "people" }
+            var reads = 0
+            world.tokens.onSessionRead = {
+                if (++reads == moment) {
+                    met += 1
+                    world.members.connected()
+                }
+            }
+            old.gate.complete(Unit)
+            runCurrent()
+            world.tokens.onSessionRead = {}
+            if (reads < moment) return@world
+            // The read of the connect has no answer yet.
+            later(LIMIT)
+            if (world.count("people") == 2) assertNull("$moment", world.rows())
+        }
+        assertTrue("$met", met > 1)
     }
 
     @Test
@@ -654,6 +684,47 @@ class WorkspaceMembersRepositoryTest {
         }
     }
 
+    /** The answers are taken in before anybody here has heard of the refusal, and the workspace is open again by then. */
+    @Test
+    fun aRefusalThatNobodyHasHeardOfCounts() {
+        for (isWrite in listOf(false, true)) runTest {
+            val slow = TestCoroutineScheduler()
+            val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+            val world = MembersWorld(scope, membersScope = CoroutineScope(scope.coroutineContext + StandardTestDispatcher(slow)))
+            fun run() = repeat(5) {
+                runCurrent()
+                slow.runCurrent()
+            }
+            world.workspaces.refresh()
+            world.connect()
+            world.members.show(world.team)
+            run()
+            assertEquals(all, world.rows())
+            val name = if (isWrite) "remove" else "people"
+            world.held += name
+            if (isWrite) {
+                world.fail("remove", refusal(403, "workspace.member_remove_forbidden"))
+                world.members.remove(world.team, bob)
+            } else {
+                world.members.refresh(world.team)
+            }
+            run()
+            val old = world.asked.last { it.name == name }
+            world.held += "people"
+            old.gate.complete(Unit)
+            world.refuseElsewhere()
+            world.conversations.refresh("team")
+            assertFalse(world.closed.isRefusedWorkspace("team"))
+            run()
+            assertNull("write $isWrite", world.rows())
+            assertNull(world.state.notice)
+            world.release("people")
+            run()
+            assertEquals(all, world.rows())
+            scope.cancel()
+        }
+    }
+
     @Test
     fun aWriteDoesNotLeaveAfterARefusal() = world { world ->
         world.members.remove(world.team, bob)
@@ -692,8 +763,9 @@ class WorkspaceMembersRepositoryTest {
         world.members.remove(world.team, bob)
         world.members.refresh(world.team)
         runCurrent()
+        val shown = world.members.state(world.team)
         world.signOut()
-        assertEquals(WorkspaceMembersState(), world.state)
+        assertEquals("for a screen that still looks", WorkspaceMembersState(), shown.value)
         world.signIn("next")
         val next = world.team.copy(signIn = world.tokens.signIns.current!!)
         world.members.show(next)

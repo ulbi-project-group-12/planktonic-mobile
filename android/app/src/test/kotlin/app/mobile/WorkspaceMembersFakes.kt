@@ -32,7 +32,7 @@ import kotlinx.serialization.json.put
 fun userId(name: String) = "${idOf("user:$name")}"
 
 /** The people of the workspaces "team" and "other" over a server that keeps the rules of the api (UL-627), with the repositories as the app wires them. */
-class MembersWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedInStore()) {
+class MembersWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedInStore(), membersScope: CoroutineScope = scope) {
     /** [name]: "people", "own", "role", "remove", "direct" or "chats". */
     class Asked(val name: String, val slug: String) {
         val gate = CompletableDeferred<Unit>()
@@ -119,7 +119,7 @@ class MembersWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedI
         access = ChannelAccess(), projects = projects, tasks = tasks, closed = closed,
     )
     val workspaces = WorkspaceRepository(FakeWorkspaceDao(), MemoryCurrentWorkspaceStore("team"), PendingInvite(), SessionApi(workspaceApi), SessionApi(FakeInviteApi()), tokens.signIns, tasks = tasks, closed = closed)
-    val members = WorkspaceMembersRepository(SessionApi(workspaceApi), SessionApi(workspaceApi), tokens.signIns, scope, tasks, closed, conversations)
+    val members = WorkspaceMembersRepository(SessionApi(workspaceApi), SessionApi(workspaceApi), tokens.signIns, membersScope, tasks, closed, conversations)
     private val sync = RealtimeSync(messages, conversations, workspaces, tokens.signIns, scope, random = Random(1), tasks = tasks, members = members)
 
     val team = Place(tokens.signIns.current!!, "team")
