@@ -26,7 +26,7 @@ object WorkspaceSlug {
         "r", "s", "t", "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya",
     )
 
-    private fun transliterate(text: String): String = buildString {
+    internal fun transliterate(text: String): String = buildString {
         for (char in text) {
             when (char.code) {
                 in 0x0430..0x044F -> append(LATIN[char.code - 0x0430])

@@ -50,7 +50,10 @@ import app.mobile.ui.chats.LocalOnlinePeople
 import app.mobile.ui.chats.OnlinePeople
 import app.mobile.ui.chats.NotificationsKey
 import app.mobile.ui.chats.ThreadKey
+import app.mobile.ui.chats.ProjectScreens
 import app.mobile.ui.chats.closeChannel
+import app.mobile.ui.chats.keepProjectsOf
+import app.mobile.ui.chats.openNewProject
 import app.mobile.ui.chats.openChannel
 import app.mobile.ui.chats.openThread
 import app.mobile.ui.chats.removeChannel
@@ -123,6 +126,12 @@ fun MainScaffold(
     pins: (@Composable (channelId: String) -> Unit)? = null,
     notifications: (@Composable (onBack: () -> Unit) -> Unit)? = null,
     unreadNotifications: Int? = null,
+    /** The screens of projects, in the chats tab (UL-631). [onPickProject] chooses the one whose tasks the Tasks tab shows. */
+    projects: ProjectScreens? = null,
+    onPickProject: (projectKey: String) -> Unit = {},
+    /** "New project" was asked for, in any tab; the shell opens the form if [takeNewProject] says so. */
+    newProject: Boolean = false,
+    takeNewProject: () -> Boolean = { true },
 ) {
     var destination by rememberSaveable { mutableStateOf(initialDestination) }
     val chatsBackStack = rememberNavBackStack(ChannelListKey)
@@ -171,6 +180,22 @@ fun MainScaffold(
         departed.forEach(chatsBackStack::removeChannel)
         ownPlace[0] = place()
         onDepartedClosed(departed)
+    }
+    LaunchedEffect(workspaceSlug) {
+        // By the switch, which told of itself.
+        if (workspaceSlug != null && chatsBackStack.keepProjectsOf(workspaceSlug)) ownPlace[0] = place()
+    }
+    LaunchedEffect(newProject) {
+        if (!newProject || workspaceSlug == null || !takeNewProject()) return@LaunchedEffect
+        destination = Destination.CHATS
+        chatsBackStack.openNewProject(workspaceSlug)
+    }
+    val openProjectTasks: (String) -> Unit = { projectKey ->
+        onPickProject(projectKey)
+        destination = Destination.TASKS
+        tasksSection = TasksSection.PROJECTS
+        // Its list, and not a task that was open there.
+        while (tasksBackStack.size > 1) tasksBackStack.removeAt(tasksBackStack.lastIndex)
     }
     LaunchedEffect(openedTask) {
         val route = openedTask ?: return@LaunchedEffect
@@ -227,9 +252,9 @@ fun MainScaffold(
         CompositionLocalProvider(LocalComposerDrafts provides drafts, LocalOpenRequests provides requests, LocalOnlinePeople provides online) {
             when (destination) {
                 Destination.CHATS -> if (workspaceSwitcher != null) {
-                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, title = workspaceSwitcher, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins, onPick = onPick, notifications = notifications, unreadNotifications = unreadNotifications)
+                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, title = workspaceSwitcher, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins, onPick = onPick, notifications = notifications, unreadNotifications = unreadNotifications, projects = projects, onProjectTasks = openProjectTasks)
                 } else {
-                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins, onPick = onPick, notifications = notifications, unreadNotifications = unreadNotifications)
+                    ChatsListDetail(chatsBackStack, chats, adaptiveInfo, conversation = conversation, notice = notice, info = channelInfo, thread = thread, pins = pins, onPick = onPick, notifications = notifications, unreadNotifications = unreadNotifications, projects = projects, onProjectTasks = openProjectTasks)
                 }
                 Destination.TASKS -> if (tasks != null) {
                     tasks(tasksBackStack, adaptiveInfo, TasksShell(tasksSection, { tasksSection = it }, openForUser))

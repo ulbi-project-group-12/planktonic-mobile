@@ -32,6 +32,9 @@ import app.mobile.di.ApplicationScope
 import app.mobile.files.AttachmentUploads
 import app.mobile.tasks.MessageRef
 import app.mobile.notifications.NotificationCenter
+import app.mobile.projects.NewProjects
+import app.mobile.projects.ProjectPages
+import app.mobile.tasks.Place
 import app.mobile.tasks.TaskRepository
 import app.mobile.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
@@ -90,6 +93,8 @@ class RealtimeSync @Inject constructor(
     private val typing: TypingRepository? = null,
     private val mentions: MentionRepository? = null,
     private val notifications: NotificationCenter? = null,
+    private val projectPages: ProjectPages? = null,
+    private val newProjects: NewProjects? = null,
 ) : RealtimeHandler, SignOutHook {
     /** One live position waiting for the profile or for the channel's first list row. */
     private data class PendingMessage(val channelId: String, val seq: Long, val authorId: String, val mention: Boolean = false)
@@ -445,6 +450,8 @@ class RealtimeSync @Inject constructor(
                 saved?.connected()
                 mentions?.connected()
                 notifications?.connected()
+                projectPages?.connected()
+                shownSlug?.let(::readRight)
                 beginConnect(shownSlug)
             }
             ConnectionState.CONNECTED -> Unit
@@ -517,6 +524,11 @@ class RealtimeSync @Inject constructor(
         tasks?.connected()
         // It may have become known while this began.
         if (shown != null) tasks?.refresh(shown) else shownSlug?.let(::noteOpened)
+    }
+
+    /** Whether the user may create a project in [slug]: no list says it. */
+    private fun readRight(slug: String) {
+        signIns.current?.let { newProjects?.readRight(Place(it, slug)) }
     }
 
     /** Nobody knew at the connect that [slug] is on screen, which is said once: its rows have what is left of the time since then. */
@@ -683,6 +695,17 @@ class RealtimeSync @Inject constructor(
                     askForList()
                     if (name == PROJECT_ADDED) write { tasks?.projectAdded(slug, projectKey) }
                 }
+                if (name == PROJECT_ADDED) write { projectPages?.changed(slug, projectKey.uppercase()) }
+            }
+            // The user's role in a project, or in the workspace: what they may do there is read again, and nothing is taken from the event (UL-631).
+            PROJECT_CHANGED, WORKSPACE_CHANGED -> {
+                val slug = text(data, "workspaceSlug") ?: return
+                val projectKey = text(data, "projectKey")?.uppercase()
+                if (name == PROJECT_CHANGED && projectKey == null) return
+                write { projectPages?.changed(slug, projectKey.takeIf { name == PROJECT_CHANGED }) }
+                if (slug != currentSlug()) return
+                if (name == WORKSPACE_CHANGED) write { readRight(slug) }
+                askForList()
             }
             DIRECT_MESSAGES_CHANGED, CHANNEL_CHANGED, CHANNEL_UPDATED -> {
                 // The user's role there, or the channel itself: what of it was refused may be let in now.
@@ -1131,6 +1154,8 @@ class RealtimeSync @Inject constructor(
         const val REACTION_CHANGED = "reaction:changed"
         const val PROJECT_ADDED = "project:added"
         const val PROJECT_REMOVED = "project:removed"
+        const val PROJECT_CHANGED = "project:changed"
+        const val WORKSPACE_CHANGED = "workspace:changed"
         const val TASK_CREATED = "task:created"
         const val TASK_UPDATED = "task:updated"
         const val PRESENCE_CHANGED = "presence:changed"

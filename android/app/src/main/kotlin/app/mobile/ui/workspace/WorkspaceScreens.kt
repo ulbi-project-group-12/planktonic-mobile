@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.retain.retain
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,6 +54,8 @@ import app.mobile.workspace.WorkspaceSlug
 @Composable
 fun WorkspaceGate(
     viewModel: WorkspaceViewModel = viewModel(),
+    /** Null while the user may not create a project in the workspace (UL-631). */
+    onNewProject: (() -> Unit)? = null,
     content: @Composable (state: WorkspacesState, switcher: @Composable () -> Unit) -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -82,6 +85,7 @@ fun WorkspaceGate(
                 onSelect = viewModel::select,
                 onCreate = viewModel::startCreate,
                 onJoin = { joining = true },
+                onNewProject = onNewProject,
             )
         }
     }
@@ -91,7 +95,7 @@ fun WorkspaceGate(
 }
 
 @Composable
-fun WorkspaceSwitcher(state: WorkspacesState, onSelect: (String) -> Unit, onCreate: () -> Unit, onJoin: () -> Unit) {
+fun WorkspaceSwitcher(state: WorkspacesState, onSelect: (String) -> Unit, onCreate: () -> Unit, onJoin: () -> Unit, onNewProject: (() -> Unit)? = null) {
     var open by rememberSaveable { mutableStateOf(false) }
     Box {
         TextButton(onClick = { open = true }) {
@@ -116,6 +120,12 @@ fun WorkspaceSwitcher(state: WorkspacesState, onSelect: (String) -> Unit, onCrea
                 )
             }
             HorizontalDivider()
+            // As it was when the menu opened: an answer that comes meanwhile moves no item under the finger (UL-836).
+            val hasNewProject = remember { onNewProject != null }
+            if (hasNewProject) DropdownMenuItem(text = { Text(stringResource(R.string.project_new)) }, enabled = onNewProject != null, onClick = {
+                open = false
+                onNewProject?.invoke()
+            })
             DropdownMenuItem(text = { Text(stringResource(R.string.workspace_create)) }, onClick = {
                 open = false
                 onCreate()

@@ -100,7 +100,10 @@ data class ChannelSection(
     val newChannelIn: String? = null,
     /** Its channels were read: without rows it has none. */
     val isRead: Boolean = false,
-)
+) {
+    /** The project whose overview the header opens (UL-631). */
+    val projectKey: String? get() = if (title is SectionTitle.Project) key.substringAfter("project:", "").ifEmpty { null } else null
+}
 
 /** What the chats tab shows and how it asks for fresh data. */
 data class ChatsUi(
@@ -147,6 +150,48 @@ data class ThreadKey(val channelId: String, val rootId: String) : NavKey
 @Serializable
 data object NotificationsKey : NavKey
 
+/** The overview of a project (UL-631), its edit on top of it, and the form for a new one. Each is of a workspace: the stack outlives a switch. */
+@Serializable
+data class ProjectKey(val slug: String, val key: String) : NavKey
+
+@Serializable
+data class ProjectEditKey(val slug: String, val key: String) : NavKey
+
+@Serializable
+data class NewProjectKey(val slug: String) : NavKey
+
+/** The screens of the projects of the workspace [slug] (UL-631). */
+class ProjectScreens(
+    val slug: String?,
+    val overview: @Composable (projectKey: String, onBack: (() -> Unit)?, onEdit: () -> Unit, onTasks: () -> Unit) -> Unit,
+    val edit: @Composable (projectKey: String, onBack: () -> Unit) -> Unit,
+    val new: @Composable (onBack: () -> Unit, onOpen: (projectKey: String) -> Unit) -> Unit,
+)
+
+private val NavKey.projectSlug: String?
+    get() = when (this) {
+        is ProjectKey -> slug
+        is ProjectEditKey -> slug
+        is NewProjectKey -> slug
+        else -> null
+    }
+
+/** In the place of a conversation. */
+fun NavBackStack<NavKey>.openProject(slug: String, key: String) {
+    if (lastOrNull() == ProjectKey(slug, key)) return
+    closeChannel()
+    add(ProjectKey(slug, key))
+}
+
+fun NavBackStack<NavKey>.openNewProject(slug: String) {
+    if (lastOrNull() == NewProjectKey(slug)) return
+    closeChannel()
+    add(NewProjectKey(slug))
+}
+
+/** The screens of projects of any other workspace than [slug] go. True when there were some. */
+fun NavBackStack<NavKey>.keepProjectsOf(slug: String): Boolean = removeAll { it.projectSlug.let { of -> of != null && of != slug } }
+
 private fun NavBackStack<NavKey>.openNotifications() {
     if (NotificationsKey !in this) add(1, NotificationsKey)
 }
@@ -159,7 +204,7 @@ fun NavBackStack<NavKey>.openChannel(id: String) {
 
 /** Back to the bare list, e.g. before starting a new message. */
 fun NavBackStack<NavKey>.closeChannel() {
-    removeAll { it is ChannelKey || it is ChannelInfoKey || it is ThreadKey }
+    removeAll { it is ChannelKey || it is ChannelInfoKey || it is ThreadKey || it.projectSlug != null }
 }
 
 /** Closes [id] and what is on top of it, and nothing else. */
@@ -207,6 +252,8 @@ fun ChatsListDetail(
     onPick: () -> Unit = {},
     notifications: (@Composable (onBack: () -> Unit) -> Unit)? = null,
     unreadNotifications: Int? = null,
+    projects: ProjectScreens? = null,
+    onProjectTasks: (projectKey: String) -> Unit = {},
 ) {
     val directive = calculatePaneScaffoldDirective(adaptiveInfo)
     // Two panes: the list stays visible, so the conversation has no back arrow.
@@ -223,7 +270,7 @@ fun ChatsListDetail(
                     onPick()
                     backStack.openChannel(id)
                 }
-                ChannelListPane(chats, selectedId, onOpen = open, title = title, notice = notice, onNotifications = notifications?.let { { backStack.openNotifications() } }, unreadNotifications = unreadNotifications)
+                ChannelListPane(chats, selectedId, onOpen = open, title = title, notice = notice, onNotifications = notifications?.let { { backStack.openNotifications() } }, unreadNotifications = unreadNotifications, onProject = projects?.slug?.let { slug -> { backStack.openProject(slug, it) } })
             }
             entry<NotificationsKey>(metadata = ListDetailSceneStrategy.listPane(detailPlaceholder = { NoChannelSelected() })) { key ->
                 notifications?.invoke { backStack.remove(key) }
@@ -249,6 +296,21 @@ fun ChatsListDetail(
                     { backStack.remove(key) },
                 )
             }
+            // One of another workspace is on its way out.
+            entry<ProjectKey>(metadata = ListDetailSceneStrategy.detailPane()) { key ->
+                if (key.slug == projects?.slug) projects.overview(
+                    key.key,
+                    if (twoPane) null else ({ backStack.remove(key) }),
+                    { ProjectEditKey(key.slug, key.key).let { if (backStack.lastOrNull() == key) backStack.add(it) } },
+                    { onProjectTasks(key.key) },
+                )
+            }
+            entry<ProjectEditKey>(metadata = ListDetailSceneStrategy.detailPane()) { key ->
+                if (key.slug == projects?.slug) projects.edit(key.key) { backStack.remove(key) }
+            }
+            entry<NewProjectKey>(metadata = ListDetailSceneStrategy.detailPane()) { key ->
+                if (key.slug == projects?.slug) projects.new({ backStack.remove(key) }, { backStack.openProject(key.slug, it) })
+            }
             // The scene keeps the last panes there is room for: beside the conversation the list goes.
             entry<ThreadKey>(metadata = ListDetailSceneStrategy.extraPane()) { key ->
                 thread?.invoke(key.channelId, key.rootId, twoPane) { backStack.remove(key) }
@@ -267,6 +329,7 @@ fun ChannelListPane(
     notice: @Composable () -> Unit = {},
     onNotifications: (() -> Unit)? = null,
     unreadNotifications: Int? = null,
+    onProject: ((projectKey: String) -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         // The title slot holds the workspace switcher (UL-515).
@@ -316,7 +379,7 @@ fun ChannelListPane(
                 }
                 chats.sections.forEach { section ->
                     stickyHeader(key = "header:${section.key}") {
-                        SectionHeader(section.title, onNewChannel = section.newChannelIn?.let { { chats.onNewChannel(it) } })
+                        SectionHeader(section.title, onNewChannel = section.newChannelIn?.let { { chats.onNewChannel(it) } }, onOpen = section.projectKey?.let { key -> onProject?.let { { it(key) } } })
                     }
                     // Not while the list is on its way or could not be read, whoever read it: then nobody knows.
                     if (section.rows.isEmpty() && section.isRead && !chats.refreshing && !chats.syncFailed) {
@@ -359,7 +422,7 @@ internal fun WorkspaceGone(onRetry: () -> Unit) {
 }
 
 @Composable
-private fun SectionHeader(title: SectionTitle, onNewChannel: (() -> Unit)? = null) {
+private fun SectionHeader(title: SectionTitle, onNewChannel: (() -> Unit)? = null, onOpen: (() -> Unit)? = null) {
     val name = when (title) {
         is SectionTitle.Project -> title.name
         SectionTitle.Direct -> stringResource(R.string.chats_section_direct)
@@ -372,7 +435,9 @@ private fun SectionHeader(title: SectionTitle, onNewChannel: (() -> Unit)? = nul
                 color = MaterialTheme.colorScheme.primary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp).semantics { heading() },
+                modifier = Modifier.weight(1f)
+                    .then(if (onOpen == null) Modifier else Modifier.heightIn(min = 48.dp).clickable(onClickLabel = stringResource(R.string.project_open), onClick = onOpen))
+                    .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp).semantics { heading() },
             )
             if (onNewChannel != null) {
                 IconButton(onClick = onNewChannel, modifier = Modifier.padding(end = 4.dp).size(48.dp)) {

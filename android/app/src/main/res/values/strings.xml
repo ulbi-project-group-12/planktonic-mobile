@@ -1042,4 +1042,47 @@
     <string name="notifications_task_hidden">A task you can no longer see</string>
     <string name="notifications_standup">Time to fill in the standup: %1$s, %2$s</string>
     <string name="notifications_standup_hidden">A standup of a project you can no longer see</string>
+
+    <!-- Projects (UL-631); the texts are the web's project.json where it has them. -->
+    <string name="project_title">Project</string>
+    <string name="project_open">Open project</string>
+    <string name="project_loading">Loading the project</string>
+    <string name="project_load_failed">Couldn’t load the project</string>
+    <string name="project_not_found">Project not found</string>
+    <string name="project_not_found_hint">The project was deleted, or it isn’t available to you any more.</string>
+    <string name="project_meta">In workspace %1$s · Key %2$s</string>
+    <string name="project_no_description">No description</string>
+    <string name="project_edit">Edit</string>
+    <string name="project_edit_title">Edit project</string>
+    <string name="project_edit_forbidden">You can’t edit this project</string>
+    <string name="project_form_name">Name</string>
+    <string name="project_form_key">Key</string>
+    <string name="project_form_description">Description</string>
+    <string name="project_form_description_placeholder">What this project is about</string>
+    <string name="project_name_required">Enter a project name</string>
+    <string name="project_name_too_long">Name must be %1$d characters or fewer</string>
+    <string name="project_description_too_long">Description must be %1$d characters or fewer</string>
+    <string name="project_key_pattern">Capital Latin letters and digits, 2–10 characters, starting with a letter</string>
+    <string name="project_key_taken">This key is already taken. Choose another one.</string>
+    <string name="project_discard">Discard text</string>
+    <string name="project_save_failed">Couldn’t save the project</string>
+    <string name="project_save_unknown">No clear answer: the changes may have been saved. Try again.</string>
+    <string name="project_save_waits">You can save once the page has loaded again</string>
+    <string name="project_conflict_title">Someone else has changed the project</string>
+    <string name="project_conflict_hint">Your text has not been saved yet. “Save mine” replaces theirs.</string>
+    <string name="project_conflict_theirs">Now</string>
+    <string name="project_conflict_mine">Yours</string>
+    <string name="project_conflict_empty">Empty</string>
+    <string name="project_conflict_keep_mine">Save mine</string>
+    <string name="project_conflict_keep_theirs">Keep theirs</string>
+    <string name="project_new">New project</string>
+    <string name="project_new_in">In workspace %1$s</string>
+    <string name="project_new_tip">A project brings together channels, tasks, the kanban board and GitHub. The key (for example, PL) is used in task numbers: PL-42.</string>
+    <string name="project_create">Create</string>
+    <string name="project_create_forbidden">You can’t create projects</string>
+    <string name="project_create_forbidden_hint">Only workspace owners and admins can create projects.</string>
+    <string name="project_create_failed">Couldn’t create the project</string>
+    <string name="project_create_unknown">No clear answer: a project with the key %1$s may have been created. You can try again with the same key: there will be no second one.</string>
+    <string name="project_create_unchecked">Couldn’t check whether the earlier project was created, so a new one wasn’t sent. Try again.</string>
+    <string name="project_create_found">The project “%1$s” (%2$s) is in the workspace now. It may be the one you asked for.</string>
 </resources>

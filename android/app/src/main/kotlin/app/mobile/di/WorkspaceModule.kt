@@ -28,6 +28,10 @@ object WorkspaceProvidersModule {
     fun workspaceApi(retrofit: SessionRetrofit): SessionApi<WorkspaceApi> = retrofit.create(WorkspaceApi::class.java)
 
     @Provides
+    @SingleShot
+    fun singleShotWorkspaceApi(@SingleShot retrofit: SessionRetrofit): SessionApi<WorkspaceApi> = retrofit.create(WorkspaceApi::class.java)
+
+    @Provides
     fun inviteApi(retrofit: SessionRetrofit): SessionApi<InviteApi> = retrofit.create(InviteApi::class.java)
 }
 
@@ -40,6 +44,14 @@ interface WorkspaceBindingsModule {
     @Binds
     @IntoSet
     fun workspaceSignOut(repository: WorkspaceRepository): SignOutHook
+
+    @Binds
+    @IntoSet
+    fun projectPagesSignOut(pages: app.mobile.projects.ProjectPages): SignOutHook
+
+    @Binds
+    @IntoSet
+    fun newProjectsSignOut(projects: app.mobile.projects.NewProjects): SignOutHook
 
     /** Declares the set, so it exists even when no feature contributes to it. */
     @Multibinds

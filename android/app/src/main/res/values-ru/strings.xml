@@ -1073,4 +1073,47 @@
     <string name="notifications_task_hidden">Задача, которая вам больше не видна</string>
     <string name="notifications_standup">Пора заполнить стендап: %1$s, %2$s</string>
     <string name="notifications_standup_hidden">Стендап проекта, который вам больше не виден</string>
+
+    <!-- Projects (UL-631); the texts are the web's project.json where it has them. -->
+    <string name="project_title">Проект</string>
+    <string name="project_open">Открыть проект</string>
+    <string name="project_loading">Загружаем проект</string>
+    <string name="project_load_failed">Не удалось загрузить проект</string>
+    <string name="project_not_found">Проект не найден</string>
+    <string name="project_not_found_hint">Проект удалён или больше вам не доступен.</string>
+    <string name="project_meta">В пространстве %1$s · Ключ %2$s</string>
+    <string name="project_no_description">Описания нет</string>
+    <string name="project_edit">Изменить</string>
+    <string name="project_edit_title">Редактировать проект</string>
+    <string name="project_edit_forbidden">Нет права редактировать проект</string>
+    <string name="project_form_name">Название</string>
+    <string name="project_form_key">Ключ</string>
+    <string name="project_form_description">Описание</string>
+    <string name="project_form_description_placeholder">О чём этот проект</string>
+    <string name="project_name_required">Введите название проекта</string>
+    <string name="project_name_too_long">Название — не длиннее %1$d символов</string>
+    <string name="project_description_too_long">Описание — не длиннее %1$d символов</string>
+    <string name="project_key_pattern">Заглавная латиница и цифры, 2–10 символов, начинается с буквы</string>
+    <string name="project_key_taken">Этот ключ уже занят — придумайте другой</string>
+    <string name="project_discard">Отменить ввод</string>
+    <string name="project_save_failed">Не удалось сохранить проект</string>
+    <string name="project_save_unknown">Ответ не пришёл: изменения могли сохраниться. Попробуйте ещё раз.</string>
+    <string name="project_save_waits">Сохранить можно будет, когда страница снова загрузится</string>
+    <string name="project_conflict_title">Проект успели изменить</string>
+    <string name="project_conflict_hint">Ваш текст ещё не сохранён. «Сохранить мой» заменит чужой.</string>
+    <string name="project_conflict_theirs">Сейчас</string>
+    <string name="project_conflict_mine">Ваш вариант</string>
+    <string name="project_conflict_empty">Пусто</string>
+    <string name="project_conflict_keep_mine">Сохранить мой</string>
+    <string name="project_conflict_keep_theirs">Взять чужой</string>
+    <string name="project_new">Новый проект</string>
+    <string name="project_new_in">В пространстве %1$s</string>
+    <string name="project_new_tip">Проект объединяет каналы, задачи, канбан и GitHub. Ключ (например, PL) используется в номерах задач: PL-42.</string>
+    <string name="project_create">Создать</string>
+    <string name="project_create_forbidden">Нет права создавать проект</string>
+    <string name="project_create_forbidden_hint">Создавать проекты могут только владельцы и администраторы пространства.</string>
+    <string name="project_create_failed">Не удалось создать проект</string>
+    <string name="project_create_unknown">Ответ не пришёл: проект с ключом %1$s мог создаться. Можно попробовать ещё раз с тем же ключом — второго проекта не будет.</string>
+    <string name="project_create_unchecked">Не удалось проверить, создался ли предыдущий проект, поэтому новый не отправлен. Попробуйте ещё раз.</string>
+    <string name="project_create_found">Проект «%1$s» (%2$s) теперь есть в пространстве. Возможно, это тот, что вы создавали.</string>
 </resources>

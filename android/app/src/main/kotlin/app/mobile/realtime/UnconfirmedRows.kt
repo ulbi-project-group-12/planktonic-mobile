@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
  * The one rule for what a list shows after a connect (UL-1122), that of `unconfirmed-data.ts` of the web. What was missed without a connection is unknown,
  * a lost access too:
  *
- * - The rows of before stay [LIMIT_MS] at most, for a healthy connection to swap the new ones in unseen. Connects one after another share the first one's time.
+ * - The rows of before stay [LIMIT_MS] at most, and a page where the person reads or types [PAGE_LIMIT_MS], for a healthy connection to swap the new ones in unseen. Connects one after another share the first one's time.
  * - They go at once when the read that follows fails, or when nobody looks at them.
  * - Without a connection they stay until a read fails.
  * - Only a whole read that was asked for after the last connect brings rows back: no event, no older page and no late answer.
@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
  * What the server refuses goes by its own and stricter rules. Each list has one of these, calls it under its own lock, and lets its rows go where told to:
  * by a true, or by [onLimit], which takes the lock itself and asks there whether it is still due.
  */
-internal class UnconfirmedRows(private val onLimit: (isDue: () -> Boolean) -> Unit) {
+internal class UnconfirmedRows(private val limitMs: Long = LIMIT_MS, private val onLimit: (isDue: () -> Boolean) -> Unit) {
     private var limit: Job? = null
 
     /** The rows are from before the last connect. */
@@ -37,7 +37,7 @@ internal class UnconfirmedRows(private val onLimit: (isDue: () -> Boolean) -> Un
         }
         if (limit == null) {
             limit = scope.launch {
-                delay(LIMIT_MS)
+                delay(limitMs)
                 val mine = coroutineContext.job
                 onLimit { (limit === mine).also { if (it) limit = null } }
             }
@@ -57,6 +57,9 @@ internal class UnconfirmedRows(private val onLimit: (isDue: () -> Boolean) -> Un
     companion object {
         /** `CONFIRM_LIMIT_MS` of the web (UL-1113). */
         const val LIMIT_MS = 2_000L
+
+        /** `PAGE_CONFIRM_LIMIT_MS` of the web (UL-1127). */
+        const val PAGE_LIMIT_MS = 10_000L
     }
 }
 

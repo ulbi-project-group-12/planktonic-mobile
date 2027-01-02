@@ -101,6 +101,15 @@ private fun <V> Map<String, Map<TaskField, V>>.put(taskKey: String, field: TaskF
     return if (fields.isEmpty()) this - taskKey else this + (taskKey to fields)
 }
 
+/** What an answer, or an event, says of the reader's place in a workspace and its projects, for whoever shows something of them beside the tasks (UL-631). */
+internal sealed interface ProjectWord {
+    data class WorkspaceRefused(val askedAt: Long) : ProjectWord
+    data class Lost(val projectKey: String, val askedAt: Long) : ProjectWord
+
+    /** All projects that the reader sees, with those they are not in. */
+    data class Listed(val projectKeys: Set<String>, val askedAt: Long) : ProjectWord
+}
+
 /**
  * What the reader changed in the tasks of one workspace and the server does not have, or not yet (UL-637). It belongs to
  * the sign-in, not to the store: each visit to the workspace makes a new store, and all of them share this and its
@@ -118,6 +127,7 @@ class UnsavedTasks internal constructor(
     private val plaques: TaskPlaques,
     private val onAccess: () -> Unit,
     private val closeWorkspace: suspend (askedAt: Long) -> Unit,
+    private val onWord: (ProjectWord) -> Unit,
     private val onTexts: (List<UnsavedText>) -> Unit,
 ) {
     internal val lock = Any()
@@ -195,6 +205,7 @@ class UnsavedTasks internal constructor(
     /** See [TaskRepository.workspaceRefused]. */
     internal fun workspaceRefusedLocked(askedAt: Long, by: TaskRead? = null): TaskAccess.Heard {
         val heard = access.refuseWorkspace(askedAt)
+        onWord(ProjectWord.WorkspaceRefused(askedAt))
         plaques.loseAll(place.slug)
         refuseLocked { true }
         store?.workspaceHeardLocked(heard, by)
@@ -217,6 +228,8 @@ class UnsavedTasks internal constructor(
         plaquesKnow: Boolean = false,
     ): TaskAccess.Heard {
         val heard = access.refuse(projectKey, loss, askedAt)
+        // Only members read tasks, and a workspace admin sees the project without them.
+        if (loss == TaskFailure.PROJECT_GONE) onWord(ProjectWord.Lost(projectKey, askedAt))
         if (heard != TaskAccess.Heard.OUTDATED) {
             if (!plaquesKnow) plaques.lose(place.slug, projectKey)
             refuseLocked(kept) { it.startsWith("$projectKey-") }
@@ -304,6 +317,8 @@ class UnsavedTasks internal constructor(
         store?.openedLocked(if (isWorkspaceBack) null else opened, listed = joined)
         enterLocked(joined, isNews = !isFirst)
         onAccess()
+        // Last: what the list lacks was told one by one.
+        onWord(ProjectWord.Listed(listed, askedAt))
     }
 
     /** A draft that is there already began with this text, or is newer. */
