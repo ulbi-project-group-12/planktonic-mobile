@@ -152,8 +152,11 @@ public final class NotificationCenterStore {
     public var unreadCount: Int? { count.value }
     /// Here or further down.
     public var hasUnread: Bool { (count.value ?? 0) > 0 || loaded?.contains(where: isUnread) == true }
-    /// Something that the reader wanted to mark as read is still unread.
-    public var readFailed: Bool { readAllFailed || loaded?.contains { failedMarks.contains($0.shown.id) } == true }
+    /// Something that the reader wanted to mark as read is still unread, so "Try again" has something to do. It is looked at here
+    /// and not where a marking fails: the row may have been read in another way before that or after it.
+    public var readFailed: Bool {
+        readAllFailed && hasUnread || loaded?.contains { isUnread($0) && failedMarks.contains($0.shown.id) } == true
+    }
 
     private func isUnread(_ row: Row) -> Bool { row.shown.isUnread && !marking.contains(row.shown.id) }
 
@@ -350,7 +353,7 @@ public final class NotificationCenterStore {
             store.isReadingAll = false
             switch answer {
             case .success(let upTo): store.noteReadAll(upTo)
-            case .failure: store.readAllFailed = store.hasUnread
+            case .failure: store.readAllFailed = true
             }
         }
     }
@@ -404,7 +407,6 @@ public final class NotificationCenterStore {
     /// All was read in another way: what comes later is no part of that failure.
     private func endFailures() {
         if !hasUnread { readAllFailed = false }
-        if let loaded { failedMarks.subtract(loaded.filter { !$0.shown.isUnread }.map(\.shown.id)) }
     }
 
     // MARK: the events

@@ -104,6 +104,24 @@ struct NotificationReadTests {
         #expect(asks(world) == before)
     }
 
+    /// The answer comes in the same moment as the connect, too late to be cancelled.
+    @Test func anAnswerOfBeforeTheConnectSaysNothing() async {
+        let world = await world()
+        world.server.holds = { $0 == number }
+        world.connect()
+        #expect(await until { world.server.isHeld(number) })
+        let before = asks(world)
+        world.server.markAllRead()
+        world.connect()
+        world.server.release(number, as: (200, #"{"unreadCount":77}"#))
+        #expect(await until { self.asks(world) == before + 1 && world.server.isHeld(number) })
+        await quiet()
+        #expect(world.directory.unreadNotifications == 10)
+        world.server.holds = { _ in false }
+        world.server.release(number)
+        #expect(await until { world.directory.unreadNotifications == 0 })
+    }
+
     @Test func aFailureKeepsTheNumberAndIsRepeatedLessAndLess() async {
         let world = await world()
         world.server.instead[number] = (503, "{}")
@@ -588,6 +606,78 @@ struct NotificationReadTests {
         #expect(!world.center.readFailed && unread(world) == Array(1..<10))
         await world.pass()
         #expect(world.directory.unreadNotifications == 9)
+    }
+
+    enum Otherwise: CaseIterable { case one, all, list }
+
+    /// The row was read in another way while its marking was out. There is nothing to try again, also while the server's pause
+    /// holds the number back.
+    @Test(arguments: Otherwise.allCases, [503, 429]) func aMarkingThatFailsAfterTheRowWasReadIsNoFailure(how: Otherwise, status: Int) async {
+        let world = await world()
+        world.server.holds = { $0.hasPrefix(NotificationServer.read) }
+        world.center.markRead(world.rows[0].id)
+        #expect(await until { world.server.isHolding })
+        switch how {
+        case .one: world.deliver()
+        case .all:
+            world.server.markAllRead()
+            world.deliver()
+        case .list:
+            world.center.refresh()
+            #expect(await world.settle())
+        }
+        world.server.release(as: status == 429 ? slow : (503, "{}"))
+        await quiet(rounds: 20)
+        #expect(!world.center.readFailed && !world.rows[0].isUnread)
+    }
+
+    /// The new try finds that the notification is gone. Until the list says so too there is nothing more to try.
+    @Test func aFailedRowThatIsGoneIsNoFailure() async {
+        let world = await world()
+        world.server.instead[NotificationServer.read] = (503, "{}")
+        world.center.markRead(world.rows[0].id)
+        #expect(await until { world.center.readFailed })
+        world.server.instead = [:]
+        world.server.items["a"]!.removeLast()
+        world.server.holds = { $0.hasPrefix(list) }
+        world.center.retryRead()
+        #expect(await until { world.server.isHeld(list) })
+        #expect(!world.center.readFailed && world.rows.count == 10)
+    }
+
+    /// The list says that all was read, and the number does not come. A later row is no part of the old failure.
+    @Test func aFailedReadAllEndsWithTheListToo() async {
+        let world = await world([])
+        world.store([.review])
+        world.deliver()
+        world.server.instead = [NotificationServer.readAll: (503, "{}"), number: (503, "{}")]
+        world.center.readAll()
+        #expect(await until { world.center.readFailed })
+        world.server.markAllRead()
+        world.server.events = [:]
+        world.center.refresh()
+        #expect(await world.settle())
+        #expect(!world.center.readFailed && unread(world).isEmpty)
+        world.store([.review])
+        world.deliver()
+        #expect(unread(world) == [0] && !world.center.readFailed)
+    }
+
+    /// "Read all" failed, and the reader marks the only one: nothing is left to try while that is out. The number does not know of it yet.
+    @Test(arguments: [true, false]) func aFailedReadAllWaitsForTheMarkingOfTheLastOne(isTaken: Bool) async {
+        let world = await world([])
+        world.store([.review])
+        world.deliver()
+        world.server.instead[NotificationServer.readAll] = (503, "{}")
+        world.center.readAll()
+        #expect(await until { world.center.readFailed })
+        world.server.holds = { $0.hasPrefix(NotificationServer.read) }
+        world.center.markRead(world.rows[0].id)
+        #expect(await until { world.server.isHolding })
+        #expect(!world.center.readFailed && !world.center.hasUnread)
+        world.server.release(as: isTaken ? nil : (503, "{}"))
+        await quiet(rounds: 20)
+        #expect(world.center.readFailed == !isTaken)
     }
 
     /// Neither the answer nor the event has come: the next list tells.

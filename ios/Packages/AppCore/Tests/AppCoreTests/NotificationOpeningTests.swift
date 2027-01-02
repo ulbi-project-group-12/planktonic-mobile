@@ -23,6 +23,42 @@ struct NotificationOpeningTests {
             && world.workspaces.currentSlug == "team" && world.directory.workspaceSlug == "team"
     }
 
+    /// Of two taps the last one counts, also when it opens nothing.
+    @Test(arguments: [4, 9]) func aTapOnARowThatLeadsNowhereEndsTheLookup(index: Int) async {
+        let world = await world()
+        #expect(world.rows[index].target == nil)
+        world.server.holds = { $0.contains("aroundMessageId") }
+        world.opening.open(world.rows[0])
+        #expect(await until { world.server.isHolding })
+        world.opening.open(world.rows[index])
+        #expect(world.opening.openingID == nil && !world.rows[index].isUnread)
+        world.server.release()
+        await quiet(rounds: 20)
+        #expect(stays(world) && world.opening.failure == nil)
+    }
+
+    /// The same for what an earlier tap had to say.
+    @Test func aTapOnARowThatLeadsNowhereEndsTheFailure() async {
+        let world = await world()
+        world.server.instead["aroundMessageId"] = (503, "{}")
+        await world.tap(0)
+        #expect(world.opening.failure != nil)
+        world.opening.open(world.rows[4])
+        #expect(world.opening.failure == nil)
+    }
+
+    /// They say nothing of where the reader wants to go.
+    @Test func markingEndsNoLookup() async {
+        let world = await world()
+        world.server.holds = { $0.contains("aroundMessageId") }
+        world.opening.open(world.rows[0])
+        #expect(await until { world.server.isHolding })
+        world.center.markRead(world.rows[4].id)
+        world.center.readAll()
+        world.server.release()
+        #expect(await until { world.opening.opened == 1 })
+    }
+
     @Test func eachRowOpensItsOwnPlace() async {
         for (index, row) in NotificationWorld.everything.enumerated() {
             let world = await world()

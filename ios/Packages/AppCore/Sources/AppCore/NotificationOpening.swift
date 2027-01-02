@@ -82,8 +82,9 @@ public final class NotificationOpening {
     }
 
     private func open(_ row: NotificationRow, agreed: Set<UnsentItem>) {
-        guard let target = row.target, center.isLive, !navigation.isGone else { return }
+        // First: of two taps the last one counts, also when it leads nowhere.
         cancel()
+        guard let target = row.target, center.isLive, !navigation.isGone else { return }
         let (mine, place, askedAt) = (number, navigation.place, SavedOrder.next())
         // In any window, and before this one's shell has followed it.
         let choice = workspaces.beginChoice()

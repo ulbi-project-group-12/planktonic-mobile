@@ -278,8 +278,15 @@ private final class NotificationModel {
         if event.contains("readAt"), event.contains("notification:read") { toldRead.formUnion(ids.filter(event.contains)) }
     }
 
+    /// "Try again" shows only when it has something to do.
+    func tryAgain() throws {
+        let (isShown, unread) = (world.center.readFailed, world.rows.count(where: \.isUnread))
+        world.center.retryRead()
+        try check(!isShown || world.center.isReadingAll || world.rows.count(where: \.isUnread) < unread, "\"Try again\" does nothing")
+    }
+
     /// The reader marks, or somebody reads on another device.
-    func readSomething() {
+    func readSomething() throws {
         let server = world.server
         switch Int.random(in: 0..<10, using: &random) {
         case 0..<4:
@@ -291,7 +298,7 @@ private final class NotificationModel {
             world.center.readAll()
         case 6:
             log.append("marks again")
-            world.center.retryRead()
+            try tryAgain()
         case 7..<9:
             guard let item = server.items[account]!.randomElement(using: &random) else { return }
             log.append("elsewhere reads \(item.id.suffix(3))")
@@ -324,7 +331,7 @@ private final class NotificationModel {
         let server = world.server
         switch Int.random(in: 0..<125, using: &random) {
         case 100..<114: hearOne()
-        case 114..<125: readSomething()
+        case 114..<125: try readSomething()
         case 0..<38:
             guard let one = server.held.randomElement(using: &random) else { return }
             let isRead = Int.random(in: 0..<5, using: &random) > 0
@@ -375,8 +382,14 @@ private final class NotificationModel {
             try await rest()
             world.clock.advance(by: [.milliseconds(300), .seconds(1), .seconds(2), .seconds(11)].randomElement(using: &random)!)
         case 82..<91:
-            guard let row = world.rows.filter({ $0.target != nil }).randomElement(using: &random) else { return }
+            guard let row = world.rows.randomElement(using: &random) else { return }
             log.append("tap \(row.id.suffix(3)) \(row.text)")
+            // The row that is being opened may have lost its place meanwhile: a second tap of it changes nothing, and the lookup says so.
+            if row.target == nil, world.opening.openingID != row.id {
+                tap = nil
+                world.opening.open(row)
+                return try check(world.opening.openingID == nil && world.opening.failure == nil, "an earlier tap goes on")
+            }
             if world.opening.openingID != row.id {
                 let item = server.items[account]!.first { $0.id == row.id }!
                 tap = Tap(item: item, at: SavedOrder.next(), opened: opened)
