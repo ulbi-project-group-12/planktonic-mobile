@@ -161,7 +161,9 @@ private actor ChannelServer {
         if let index = holds.firstIndex(where: { path.contains($0.part) }) {
             let hold = holds.remove(at: index)
             await hold.reached.raise()
-            await hold.release.untilRaised()
+            // Counted in turns on the main actor, like `quiet()`: a limit in real time ran out before the test's own
+            // steps when thousands of orders ran at once. It only keeps a broken test from hanging.
+            for _ in 0..<12_000 where await hold.release.raised == 0 { await quiet(rounds: 1) }
             if hold.fails { return (503, #"{"statusCode":503,"message":"Unavailable"}"#) }
         }
         return answer
