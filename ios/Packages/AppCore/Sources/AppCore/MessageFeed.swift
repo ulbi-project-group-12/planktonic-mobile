@@ -144,7 +144,9 @@ public final class MessageFeed: ComposerDraft {
     /// Older messages exist before the first one shown.
     public private(set) var hasOlder = false
     /// The feed is a window in the middle of the history: newer messages exist after its last one.
-    public private(set) var hasNewer = false
+    public private(set) var hasNewer = false {
+        didSet { if !hasNewer { beganShort = false } }
+    }
     public private(set) var loadedOnce = false
     public private(set) var loadingOlder = false
     public private(set) var loadingNewer = false
@@ -641,6 +643,10 @@ public final class MessageFeed: ComposerDraft {
         if let target { destination = Destination(seq: target) }
         // After a failure the rows shown may be what the reader reads now: only they go on from there.
         if let destination, !destination.failed || !loadedOnce {
+            // The rows can be a window that an earlier visit left: if the message cannot be reached, this one wants
+            // the end, as below. Nor does the screen go to what an earlier one jumped to.
+            jumpSeq = nil
+            (owesEnd, beganShort) = (hasNewer, hasNewer)
             _ = await reachDestination(opening: true)
             return
         }
@@ -651,7 +657,7 @@ public final class MessageFeed: ComposerDraft {
         }
         jumpSeq = nil
         // The rows can be a window that an earlier visit left. This one wants the end.
-        owesEnd = hasNewer
+        (owesEnd, beganShort) = (hasNewer, hasNewer)
         let knewState = unreadState != nil
         let opened = await loadLatest()
         // Opened before the lists said how far the channel is read, the feed stays at the end, even
@@ -863,6 +869,16 @@ public final class MessageFeed: ComposerDraft {
         await loadForward(toEnd: false)
     }
 
+    /// The row below the last message came on screen: it stands for the newer ones. Not a page for somebody who
+    /// began the visit in a window that an earlier one left: the feed goes on to the end by itself, and after such a
+    /// page it would take them for a reader of the history.
+    public func newerRowAppeared() async {
+        if beganShort, isStuck { return }
+        await loadNewer()
+    }
+
+    /// The visit began short of the live end, with rows nobody chose in it, and has not been there since.
+    @ObservationIgnored private var beganShort = false
     /// The rows are the newest page, and what followed it did not come, or a visit began and the newest
     /// page did not. Not so in a window, a place in the history that the reader went to: there
     /// `hasNewer` stays until they go on. Without `hasNewer` it says nothing.

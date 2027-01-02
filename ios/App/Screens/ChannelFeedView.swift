@@ -421,7 +421,7 @@ private struct FeedContent: View {
                 } else {
                     ProgressView()
                         .frame(maxWidth: .infinity)
-                        .onAppear { loadNewer(using: proxy) }
+                        .onAppear { loadNewer(using: proxy, asked: false) }
                 }
             }
     }
@@ -826,9 +826,10 @@ private struct FeedContent: View {
 
     /// Once a forward page reaches the live end, the arrivals that waited below the window transfer
     /// to the ordinary pill count.
-    private func loadNewer(using proxy: ScrollViewProxy) {
+    /// [asked]: pressed, not only scrolled to.
+    private func loadNewer(using proxy: ScrollViewProxy, asked: Bool = true) {
         Task {
-            await feed.loadNewer()
+            if asked { await feed.loadNewer() } else { await feed.newerRowAppeared() }
             newestChanged(using: proxy)
             if !feed.hasNewer, feed.newBelowCount > 0 {
                 arrivals.add(feed.newBelowCount)
