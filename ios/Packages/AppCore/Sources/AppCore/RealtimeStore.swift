@@ -525,8 +525,8 @@ public final class RealtimeStore {
             feed.refetchLists()
         }
         // Not awaited either: socket events, such as a lost channel, wait for this function. Its
-        // failure shows on the Saved screen with its own retry.
-        directory.savedMessagesList?.refetch()
+        // failure shows on the Saved screen with its own retry. The connect itself has asked for the first.
+        if attempt > 1 { directory.savedMessagesList?.refetch() }
         // Once for a connection, not for each try. The feeds read their older rows again by themselves,
         // after what the catch-up brings: live events do not wait for that.
         if feedsMissedEvents {

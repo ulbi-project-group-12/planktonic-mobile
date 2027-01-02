@@ -421,6 +421,7 @@ actor OutboxServer {
     private var stubs: [(part: String, answer: (Int, String), always: Bool)] = []
     func stub(_ part: String, _ status: Int, _ body: String, always: Bool = false) { stubs.append((part, (status, body), always)) }
     static let cancelled = -1
+    static let offline = -2
     func unstub() { stubs = [] }
     /// One message is found and none is saved, in every workspace that lets the reader in.
     func answerSearches() { searchesAnswered = true }
@@ -509,6 +510,7 @@ actor OutboxServer {
             let answer = stubs[index].always ? stubs[index].answer : stubs.remove(at: index).answer
             // The screen that waited has gone.
             if answer.0 == Self.cancelled { throw URLError(.cancelled) }
+            if answer.0 == Self.offline { throw URLError(.notConnectedToInternet) }
             return answer
         }
         let author = token?.hasPrefix("Bearer b") == true ? World.grace : World.ada

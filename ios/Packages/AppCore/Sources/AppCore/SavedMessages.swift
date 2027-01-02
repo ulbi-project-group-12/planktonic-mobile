@@ -478,7 +478,12 @@ public struct SavedMessage: Equatable, Identifiable, Sendable {
 @Observable
 public final class SavedMessagesList {
     /// Loaded pages, in the server's order; nil until the first page loads, and after the workspace refused them.
-    private var rows: [SavedMessage]?
+    private var rows: [SavedMessage]? {
+        didSet { if rows == nil { unconfirmed.settle() } }
+    }
+    @ObservationIgnored private var unconfirmed = UnconfirmedRows()
+    /// Without a connection no loss is heard.
+    @ObservationIgnored var isConnected: @MainActor () -> Bool = { true }
     /// By message, when the page of its row was asked for.
     @ObservationIgnored private var askedAt: [String: Int] = [:]
     /// The rows that may show: not those being removed or known to be removed, nor of a channel refused since.
@@ -529,6 +534,9 @@ public final class SavedMessagesList {
     /// When the newest list that came was asked for.
     @ObservationIgnored private var landedAt = 0
     @ObservationIgnored private var isQueued = false
+    /// The reads that are out, and the last one that was started by itself.
+    @ObservationIgnored private var runs: [Int: Task<Void, Never>] = [:]
+    @ObservationIgnored private var reread: Task<Void, Never>?
     /// For tests: reads that are out or about to go, and whether the end of a pause is waited for.
     @ObservationIgnored private(set) var out = 0
     var isWaiting: Bool { timer != nil }
@@ -562,10 +570,40 @@ public final class SavedMessagesList {
 
     private func run(_ read: @escaping @MainActor () async -> Void) async {
         out += 1
-        await Task {
+        var connectedAt = unconfirmed.connectedAt
+        let number = SavedOrder.next()
+        let task = Task {
             await read()
             out -= 1
-        }.value
+        }
+        runs[number] = task
+        await task.value
+        runs[number] = nil
+        // A connect has put another read in its place, and another connect another one.
+        while connectedAt != unconfirmed.connectedAt {
+            connectedAt = unconfirmed.connectedAt
+            await reread?.value
+        }
+    }
+
+    /// What was read before may name what was lost since (`UnconfirmedRows`). A read from before the connect says nothing, and
+    /// may never end: another one takes its place.
+    func connected() {
+        guard !retired else { return }
+        _ = unconfirmed.connected(hasRows: rows != nil, on: clock) { [weak self] in self?.takeOut() }
+        generation += 1
+        (loading, loadingMore) = (false, false)
+        for run in runs.values { run.cancel() }
+        refetch()
+        // They were cancelled with the first page.
+        if names.isEmpty, rows != nil { Task { await loadNames() } }
+    }
+
+    /// No read has confirmed the rows. One that is out brings them back.
+    private func takeOut(_ failure: WorkspaceFailure? = nil) {
+        (rows, nextCursor, loadedPages, moreFailed) = (nil, nil, 0, false)
+        // Nothing is on its way that would end a spinner.
+        if !loading, loadFailure == nil { loadFailure = failure ?? .unavailable }
     }
 
     /// No page of a read that nobody asked for goes out during a pause of the server.
@@ -638,12 +676,13 @@ public final class SavedMessagesList {
             if refuse(error, readAt: readAt), started == generation { loadFailure = WorkspaceFailure(error) }
             guard started == generation, !retired, !isCancellation(error) else { return }
             moreFailed = true
+            if unconfirmed.failed(isConnected: isConnected()) { takeOut(WorkspaceFailure(error)) }
         }
     }
 
     /// Reads the span already on screen again: after a reconnect, when events may have been missed,
-    /// after a settled write, or as the retry of a failed reload. A failure keeps the rows and
-    /// sets [loadFailure].
+    /// after a settled write, or as the retry of a failed reload. A failure sets [loadFailure] and keeps
+    /// the rows, if they are confirmed and the socket is connected.
     public func catchUp() async { await catchUp(isAutomatic: false) }
 
     private func catchUp(isAutomatic: Bool) async {
@@ -660,7 +699,7 @@ public final class SavedMessagesList {
         guard !retired, !isQueued else { return }
         isQueued = true
         out += 1
-        Task {
+        reread = Task {
             isQueued = false
             out -= 1
             await catchUp(isAutomatic: true)
@@ -679,7 +718,9 @@ public final class SavedMessagesList {
         if pause.hold(after: error, on: clock) { readAfterThePause() }
         refuse(error, readAt: readAt)
         // A newer read reports its own outcome.
-        if isNewest, !retired, !isCancellation(error) { loadFailure = WorkspaceFailure(error) }
+        guard isNewest, !retired, !isCancellation(error) else { return }
+        loadFailure = WorkspaceFailure(error)
+        if unconfirmed.failed(isConnected: isConnected()) { takeOut() }
     }
 
     /// After a 403 or 404 of the workspace nothing shows that was not read later.
@@ -743,6 +784,7 @@ public final class SavedMessagesList {
             new = Self.appending(batch, to: new)
         }
         (rows, askedAt, landedAt) = (new, moments, started)
+        unconfirmed.settle()
     }
 
     /// The message queue's latest write settled. As on the web, the workspace list is read again

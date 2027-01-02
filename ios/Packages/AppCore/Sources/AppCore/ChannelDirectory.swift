@@ -814,11 +814,15 @@ public final class ChannelDirectory {
         tasks?.refresh()
     }
 
-    /// The socket is up. What the feeds do waits for the catch-up (`noteReconnected`); the notifications wait for nothing.
+    /// The socket is up. What the feeds do waits for the catch-up (`noteReconnected`). The lists wait for nothing: their old
+    /// rows have two seconds from now (`UnconfirmedRows`).
     func noteConnected() {
         isOffline = false
         notifications?.connected()
+        savedMessagesList?.connected()
     }
+
+    private var isConnected: @MainActor () -> Bool { { [weak self] in self?.isOffline == false } }
 
     /// Connected, and `presence:changed` is handled from here on.
     func followPresence() {
@@ -1009,7 +1013,7 @@ public final class ChannelDirectory {
                 guard let self else { return ChannelSavedMessages(client: client, channelID: channelID) }
                 return savedStore(for: channelID)
             }, allSaves: { [weak self] in self.map { Array($0.savedStores.values) } ?? [] }, seen: noteSeen)
-        (list.onRefused, list.watch) = (workspaceRefused(), refusalWatch)
+        (list.onRefused, list.watch, list.isConnected) = (workspaceRefused(), refusalWatch, isConnected)
         savedMessagesList = list
         return list
     }
