@@ -7,6 +7,7 @@ import app.mobile.api.apis.PinsApi
 import app.mobile.api.apis.ReactionsApi
 import app.mobile.api.apis.ReadStateApi
 import app.mobile.api.apis.SavedMessagesApi
+import app.mobile.api.apis.SearchApi
 import app.mobile.api.apis.ThreadsApi
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SessionRetrofit
@@ -30,6 +31,7 @@ import app.mobile.data.local.MessageDao
 import app.mobile.realtime.Realtime
 import app.mobile.realtime.RealtimeService
 import app.mobile.realtime.RealtimeSync
+import app.mobile.search.SearchRepository
 import app.mobile.ui.feed.ThreadComposers
 import dagger.Binds
 import dagger.Module
@@ -69,6 +71,9 @@ object ChatsProvidersModule {
 
     @Provides
     fun savedMessagesApi(retrofit: SessionRetrofit): SessionApi<SavedMessagesApi> = retrofit.create(SavedMessagesApi::class.java)
+
+    @Provides
+    fun searchApi(retrofit: SessionRetrofit): SessionApi<SearchApi> = retrofit.create(SearchApi::class.java)
 
     @Provides
     fun mentionsApi(retrofit: SessionRetrofit): SessionApi<MentionsApi> = retrofit.create(MentionsApi::class.java)
@@ -114,6 +119,10 @@ interface ChatsBindingsModule {
     @Binds
     @IntoSet
     fun savedSignOut(repository: SavedRepository): SignOutHook
+
+    @Binds
+    @IntoSet
+    fun searchSignOut(repository: SearchRepository): SignOutHook
 
     @Binds
     @IntoSet

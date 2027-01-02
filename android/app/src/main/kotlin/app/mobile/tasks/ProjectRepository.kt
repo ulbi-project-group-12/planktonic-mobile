@@ -14,8 +14,8 @@ import kotlinx.coroutines.flow.update
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** One project of a workspace, as the task picker and later project screens need it (UL-635). */
-data class Project(val key: String, val name: String, val canCreateChannel: Boolean)
+/** One project of a workspace, as the task picker and later project screens need it (UL-635). [id] is what the message search asks by (UL-679). */
+data class Project(val key: String, val name: String, val canCreateChannel: Boolean, val id: String = "")
 
 /**
  * The workspace's projects in memory (UL-635). `ConversationRepository.refresh` fills them from the
@@ -84,7 +84,7 @@ class ProjectRepository @Inject constructor() : SignOutHook {
         if (request < (answered[place] ?: 0)) return false
         answered[place] = request
         state(signIn, slug).update { former ->
-            Listing(projects.map { Project(it.key, it.name, it.canCreateChannel) }, former.refused.filterValues { it.request > request })
+            Listing(projects.map { Project(it.key, it.name, it.canCreateChannel, "${it.id}") }, former.refused.filterValues { it.request > request })
         }
         settle(place, request, failed = false)
         unconfirmed.answered(slug, request)

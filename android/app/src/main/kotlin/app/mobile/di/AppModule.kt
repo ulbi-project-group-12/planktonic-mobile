@@ -54,6 +54,7 @@ import app.mobile.data.OfflineFirstMobileConfigRepository
 import app.mobile.data.local.AppDatabase
 import app.mobile.data.local.CurrentUserDao
 import app.mobile.data.local.MobileConfigDao
+import app.mobile.network.QueryTimes
 import app.mobile.network.ClientHeadersInterceptor
 import app.mobile.network.UpdateRequiredInterceptor
 import app.mobile.profile.AndroidAppLanguage
@@ -232,6 +233,7 @@ object AppModule {
             .baseUrl(((configuration as? AppConfiguration.Ready)?.apiBaseUrl ?: "http://localhost") + "/")
             .callFactory(calls)
             .addConverterFactory(apiJson.asConverterFactory("application/json".toMediaType()))
+            .addConverterFactory(QueryTimes)
             .build()
 
     @Provides
