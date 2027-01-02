@@ -136,6 +136,8 @@ fun MainScaffold(
     /** The same of "Members" (UL-627). */
     members: Boolean = false,
     takeMembers: () -> Boolean = { true },
+    /** The "Search" tab (UL-679), with the way to a message. */
+    search: (@Composable (open: (OpenRequest) -> Unit) -> Unit)? = null,
 ) {
     var destination by rememberSaveable { mutableStateOf(initialDestination) }
     val chatsBackStack = rememberNavBackStack(ChannelListKey)
@@ -270,7 +272,7 @@ fun MainScaffold(
                 } else {
                     ComingSoon(Destination.TASKS)
                 }
-                Destination.SEARCH -> ComingSoon(Destination.SEARCH)
+                Destination.SEARCH -> if (search != null) search(openForUser) else ComingSoon(Destination.SEARCH)
                 Destination.PROFILE -> profile(openForUser)
             }
         }

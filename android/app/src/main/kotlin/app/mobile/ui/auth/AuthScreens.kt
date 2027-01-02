@@ -90,6 +90,7 @@ import app.mobile.ui.notifications.NotificationsRoute
 import app.mobile.ui.notifications.NotificationsViewModel
 import app.mobile.ui.profile.ProfileHome
 import app.mobile.ui.saved.SavedRoute
+import app.mobile.ui.search.SearchRoute
 import app.mobile.ui.tasks.MadeTaskNotice
 import app.mobile.ui.tasks.MyWorkActions
 import app.mobile.ui.tasks.NewTaskHost
@@ -144,6 +145,7 @@ fun SessionRoot(
                         ProfileHome(user, viewModel, onSignOut, saved = { onBack -> SavedRoute({ host.chats.rowOf(it)?.name }, open, onBack) })
                     },
                     workspaceSwitcher = switcher,
+                    search = { open -> SearchRoute(open) },
                     online = rememberOnlinePeople(viewModel()),
                     onNewMessage = host.onNewMessage,
                     openedChannel = host.opened,

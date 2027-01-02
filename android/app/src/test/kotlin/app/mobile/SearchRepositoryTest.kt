@@ -1,0 +1,430 @@
+package app.mobile
+
+import app.mobile.search.SearchFailure
+import app.mobile.search.SearchFilters
+import app.mobile.search.SearchRepository.Companion.DEBOUNCE_MS
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import java.time.LocalDate
+import java.time.ZoneId
+
+private val WEB = "${idOf("project:WEB")}"
+private val GENERAL = "${idOf("general")}"
+private val AUTHOR = "${idOf("user:Ada")}"
+
+private fun refused(status: Int, code: String) = httpError(status, """{"code":"$code"}""")
+
+private fun limited(waitMs: Long) = httpError(429, """{"code":"request.rate_limited","retryAfterMs":$waitMs}""")
+
+class SearchRepositoryTest {
+    @Test
+    fun typingIsSearchedOnceWhenItRests() = searchWorld {
+        type("d")
+        later(DEBOUNCE_MS - 1)
+        type("de")
+        later(DEBOUNCE_MS - 1)
+        type("deploy ")
+        assertEquals(0, server.asked.size)
+        later(DEBOUNCE_MS)
+        assertEquals(listOf("deploy"), server.asked.map { it.q })
+        assertEquals(listOf<Long?>(1, 2), hits())
+        type("deploy")
+        later(DEBOUNCE_MS)
+        assertEquals(1, server.asked.size)
+    }
+
+    @Test
+    fun theSearchKeySendsAtOnceAndOnlyOnce() = searchWorld {
+        server.holds = true
+        type("deploy")
+        submit("deploy")
+        submit("deploy")
+        later(DEBOUNCE_MS)
+        assertEquals(1, server.asked.size)
+        assertEquals("20", server.asked[0].limit)
+        assertNull(server.asked[0].cursor)
+    }
+
+    @Test
+    fun anEmptyQueryDoesNotWipeTheResults() = searchWorld {
+        submit("deploy")
+        submit("  \u0000 ")
+        type("")
+        later(DEBOUNCE_MS)
+        assertEquals(1, server.asked.size)
+        assertEquals("deploy", state.query)
+        assertEquals(listOf<Long?>(1, 2), hits())
+    }
+
+    @Test
+    fun aStaleAnswerNeverReplacesANewerSearch() = searchWorld {
+        server.holds = true
+        server.answer = { if (it.q == "one") searchPage(1) else searchPage(2) }
+        submit("one")
+        submit("two")
+        answer(1)
+        answer(0)
+        assertEquals("two", state.query)
+        assertEquals(listOf<Long?>(2), hits())
+        assertFalse(state.loading)
+    }
+
+    @Test
+    fun aStaleErrorIsNotShown() = searchWorld {
+        server.holds = true
+        server.answer = { if (it.q == "one") throw IOException() else searchPage(2) }
+        submit("one")
+        submit("two")
+        answer(0)
+        assertNull(state.failure)
+        assertTrue(state.loading)
+        answer(1)
+        assertNull(state.failure)
+        assertEquals(listOf<Long?>(2), hits())
+    }
+
+    @Test
+    fun anAnswerForOtherFiltersIsDropped() = searchWorld {
+        server.holds = true
+        server.answer = { if (it.authorId == null) searchPage(1) else searchPage(2) }
+        submit("deploy")
+        apply(SearchFilters(authorId = AUTHOR))
+        answer(1)
+        answer(0)
+        assertEquals(listOf<Long?>(2), hits())
+    }
+
+    @Test
+    fun anotherWorkspaceHasNothingOfThisOne() = searchWorld {
+        server.holds = true
+        apply(SearchFilters(authorId = AUTHOR))
+        submit("deploy")
+        type("release")
+        search.openWorkspace("other")
+        answer(0)
+        later(DEBOUNCE_MS)
+        assertEquals("other", state.slug)
+        assertEquals("", state.query)
+        assertTrue(state.filters.isEmpty)
+        assertNull(state.hits)
+        assertNull(state.failure)
+        assertFalse(state.loading)
+        assertEquals(1, server.asked.size)
+    }
+
+    @Test
+    fun nothingIsSentOrShownAfterSignOut() = searchWorld {
+        server.holds = true
+        submit("deploy")
+        type("release")
+        signOut()
+        answer(0)
+        later(DEBOUNCE_MS)
+        signIn("somebody")
+        search.retry()
+        search.loadMore()
+        now()
+        assertEquals(1, server.asked.size)
+        assertEquals("", state.query)
+        assertNull(state.hits)
+        assertNull(state.slug)
+    }
+
+    @Test
+    fun theFiltersGoWithTheRequest() = searchWorld {
+        val filters = SearchFilters(WEB, GENERAL, AUTHOR, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 3))
+        apply(filters)
+        assertEquals(0, server.asked.size)
+        submit("deploy")
+        val sent = server.asked.single()
+        assertEquals(WEB, "${sent.projectId}")
+        assertEquals(listOf(GENERAL), sent.channelIds?.map { "$it" })
+        assertEquals(AUTHOR, "${sent.authorId}")
+        val zone = ZoneId.systemDefault()
+        assertEquals(LocalDate.of(2026, 12, 1).atStartOfDay(zone).toOffsetDateTime(), sent.from)
+        assertEquals(LocalDate.of(2026, 12, 4).atStartOfDay(zone).toOffsetDateTime(), sent.to)
+        apply(filters)
+        assertEquals(1, server.asked.size)
+        apply(SearchFilters())
+        assertEquals(2, server.asked.size)
+        assertNull(server.asked[1].projectId)
+    }
+
+    @Test
+    fun aHitAlreadyShownIsNotAddedTwice() = searchWorld {
+        server.answer = { if (it.cursor == null) searchPage(1, 2, next = "c1", approximate = true) else searchPage(2, 3) }
+        submit("deploy")
+        assertTrue(state.hasMore)
+        assertTrue(state.approximate)
+        server.holds = true
+        search.loadMore()
+        search.loadMore()
+        now()
+        assertEquals(2, server.asked.size)
+        assertEquals("c1", server.asked[1].cursor)
+        answer(1)
+        assertEquals(listOf<Long?>(1, 2, 3), hits())
+        assertFalse(state.hasMore)
+        assertTrue(state.approximate)
+        assertFalse(state.loadingMore)
+    }
+
+    @Test
+    fun aFailedPageKeepsTheHitsAndTheButton() = searchWorld {
+        server.answer = { if (it.cursor == null) searchPage(1, next = "c1") else throw IOException() }
+        submit("deploy")
+        search.loadMore()
+        now()
+        assertEquals(listOf<Long?>(1), hits())
+        assertEquals(SearchFailure.OFFLINE, state.moreFailure)
+        assertTrue(state.hasMore)
+        assertNull(state.failure)
+        server.answer = { searchPage(2) }
+        search.loadMore()
+        now()
+        assertEquals(listOf<Long?>(1, 2), hits())
+        assertNull(state.moreFailure)
+    }
+
+    @Test
+    fun aLimitSaysTheWaitAndNothingIsSentUntilItEnds() = searchWorld {
+        fail(limited(4_500))
+        submit("deploy")
+        assertEquals(SearchFailure.RATE_LIMITED, state.failure)
+        assertEquals(5L, state.waitSeconds)
+        server.answer = { searchPage(1) }
+        search.retry()
+        submit("release")
+        type("rollback")
+        later(DEBOUNCE_MS)
+        apply(SearchFilters(authorId = AUTHOR))
+        connect()
+        assertEquals(1, server.asked.size)
+        assertEquals("rollback", state.query)
+        assertEquals(SearchFailure.RATE_LIMITED, state.failure)
+        later(4_500)
+        assertNull(state.waitSeconds)
+        // Nothing repeats by itself.
+        assertEquals(1, server.asked.size)
+        search.retry()
+        now()
+        assertEquals(2, server.asked.size)
+        assertEquals("rollback", server.asked[1].q)
+        assertEquals(listOf<Long?>(1), hits())
+    }
+
+    @Test
+    fun aLimitedPageWaitsToo() = searchWorld {
+        server.answer = { if (it.cursor == null) searchPage(1, next = "c1") else throw limited(3_000) }
+        submit("deploy")
+        search.loadMore()
+        now()
+        assertEquals(SearchFailure.RATE_LIMITED, state.moreFailure)
+        assertEquals(listOf<Long?>(1), hits())
+        search.loadMore()
+        now()
+        assertEquals(2, server.asked.size)
+        later(3_000)
+        search.loadMore()
+        now()
+        assertEquals(3, server.asked.size)
+    }
+
+    @Test
+    fun aLimitOfAnOlderSearchHoldsTheNextOneToo() = searchWorld {
+        // Its answer is there and not yet applied when the reader searches again.
+        fail(limited(2_000))
+        search.submit("one")
+        now()
+        server.answer = { searchPage(1) }
+        submit("two")
+        assertEquals(1, server.asked.size)
+        assertEquals(2L, state.waitSeconds)
+    }
+
+    @Test
+    fun aSearchThatRanOutOfTimeSaysSo() = searchWorld {
+        fail(refused(422, "search.timeout"))
+        submit("deploy")
+        assertEquals(SearchFailure.TIMEOUT, state.failure)
+        assertFalse(state.loading)
+    }
+
+    @Test
+    fun aHitWithoutAPositionStaysInThePage() = searchWorld {
+        server.answer = { searchPage(1).let { page -> page.copy(items = page.items + searchHit(2, seq = "")) } }
+        submit("deploy")
+        assertEquals(listOf(1L, null), hits())
+    }
+
+    @Test
+    fun hitsOfALostChannelGo_andAnOlderAnswerDoesNotBringThemBack() = searchWorld {
+        server.answer = { searchPage(1).let { page -> page.copy(items = page.items + searchHit(2, channel = "random")) } }
+        submit("deploy")
+        server.holds = true
+        submit("release")
+        remove("random")
+        answer(1)
+        assertEquals(listOf<Long?>(1), hits())
+        server.holds = false
+        submit("again")
+        assertEquals(listOf<Long?>(1), hits())
+    }
+
+    @Test
+    fun aChannelThatAListNoLongerHasTakesItsHits() = searchWorld {
+        server.answer = { searchPage(1).let { page -> page.copy(items = page.items + searchHit(2, channel = "random")) } }
+        submit("deploy")
+        assertEquals(listOf<Long?>(1, 2), hits())
+        listed = listOf("general")
+        list()
+        assertEquals(listOf<Long?>(1), hits())
+    }
+
+    @Test
+    fun aFilterThatLostItsChannelIsDroppedAndTheSearchRunsAgain() = searchWorld {
+        apply(SearchFilters(projectId = WEB, channelId = "${idOf("random")}"))
+        submit("deploy")
+        remove("random")
+        assertEquals(SearchFilters(projectId = WEB), state.filters)
+        assertEquals(2, server.asked.size)
+        assertNull(server.asked[1].channelIds)
+        // A draft of the sheet that still has it does not bring it back.
+        apply(SearchFilters(projectId = WEB, channelId = "${idOf("random")}"))
+        assertEquals(2, server.asked.size)
+        assertNull(state.filters.channelId)
+    }
+
+    @Test
+    fun aFilterThatLostItsProjectIsDropped() = searchWorld {
+        search.offer(setOf(WEB))
+        apply(SearchFilters(projectId = WEB, authorId = AUTHOR))
+        submit("deploy")
+        search.offer(null)
+        now()
+        assertEquals(1, server.asked.size)
+        search.offer(emptySet())
+        now()
+        assertEquals(SearchFilters(authorId = AUTHOR), state.filters)
+        assertEquals(2, server.asked.size)
+        assertNull(server.asked[1].projectId)
+    }
+
+    @Test
+    fun aRefusedWorkspaceShowsNothingAndClosesForEverybody() = searchWorld {
+        submit("deploy")
+        fail(refused(404, "workspace.not_found"))
+        submit("release")
+        assertTrue(closed.isRefusedWorkspace("team"))
+        assertNull(state.hits)
+        assertEquals(SearchFailure.WORKSPACE_GONE, state.failure)
+        assertEquals("release", state.query)
+        submit("third")
+        assertEquals(2, server.asked.size)
+        assertEquals(SearchFailure.WORKSPACE_GONE, state.failure)
+        // The list of its chats opens it, and it is searched once.
+        server.answer = { searchPage(5) }
+        search.retry()
+        now()
+        assertFalse(closed.isRefusedWorkspace("team"))
+        assertEquals(3, server.asked.size)
+        assertEquals("third", server.asked[2].q)
+        assertEquals(listOf<Long?>(5), hits())
+    }
+
+    @Test
+    fun whatWasAskedBeforeARefusalIsNotShown() = searchWorld {
+        server.holds = true
+        submit("deploy")
+        tasks.closeWorkspaceInWrite("team", this)
+        answer(0)
+        assertNull(state.hits)
+        assertEquals(SearchFailure.WORKSPACE_GONE, state.failure)
+    }
+
+    @Test
+    fun anotherRefusalClosesNoWorkspace() = searchWorld {
+        for (error in listOf(bareError(404), bareError(403), refused(404, "project.not_found"), refused(403, "access.forbidden"))) {
+            fail(error)
+            submit("deploy $error ${server.asked.size}")
+            assertFalse(closed.isRefusedWorkspace("team"))
+            assertEquals(SearchFailure.FAILED, state.failure)
+        }
+    }
+
+    @Test
+    fun afterAConnectTheHitsStayTwoSecondsAtMost() = searchWorld {
+        apply(SearchFilters(authorId = AUTHOR))
+        server.answer = { searchPage(1, next = "c1") }
+        submit("deploy")
+        server.holds = true
+        connect()
+        assertEquals(2, server.asked.size)
+        assertEquals(listOf<Long?>(1), hits())
+        search.loadMore()
+        now()
+        assertEquals(2, server.asked.size)
+        later(1_999)
+        assertEquals(listOf<Long?>(1), hits())
+        later(1)
+        assertNull(state.hits)
+        assertTrue(state.loading)
+        assertEquals("deploy", state.query)
+        assertEquals(SearchFilters(authorId = AUTHOR), state.filters)
+        answer(1)
+        assertEquals(listOf<Long?>(1), hits())
+    }
+
+    @Test
+    fun aRereadThatArrivesInTimeSwapsTheHits() = searchWorld {
+        submit("deploy")
+        server.answer = { searchPage(3) }
+        connect()
+        assertEquals(listOf<Long?>(3), hits())
+        later(5_000)
+        assertEquals(listOf<Long?>(3), hits())
+    }
+
+    @Test
+    fun aFailedRereadTakesTheHitsAtOnce() = searchWorld {
+        submit("deploy")
+        fail(IOException())
+        connect()
+        assertNull(state.hits)
+        assertEquals(SearchFailure.OFFLINE, state.failure)
+        assertEquals("deploy", state.query)
+    }
+
+    @Test
+    fun whatWasOutAtAConnectIsNotShown() = searchWorld {
+        server.holds = true
+        server.answer = { searchPage(server.asked.size) }
+        submit("deploy")
+        connect()
+        answer(0)
+        assertNull(state.hits)
+        answer(1)
+        assertEquals(listOf<Long?>(2), hits())
+    }
+
+    @Test
+    fun aScreenThatNobodySeesIsReadWhenItIsShown() = searchWorld {
+        submit("deploy")
+        search.hide()
+        connect()
+        assertNull(state.hits)
+        assertEquals(1, server.asked.size)
+        search.show()
+        now()
+        assertEquals(2, server.asked.size)
+        assertEquals(listOf<Long?>(1, 2), hits())
+        search.hide()
+        search.show()
+        now()
+        assertEquals(2, server.asked.size)
+    }
+}
