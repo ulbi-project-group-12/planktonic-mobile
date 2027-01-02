@@ -176,10 +176,11 @@ private struct TaskListView: View {
         }
     }
 
+    /// Rows that are gone are not a wish to close the card that is open beside them.
     private var selection: Binding<TaskRoute?> {
         Binding(
             get: { navigation.tasksPath.last },
-            set: { navigation.tasksPath = $0.map { [$0] } ?? [] })
+            set: { if $0 != nil || store.rows(projectKey) != nil { navigation.tasksPath = $0.map { [$0] } ?? [] } })
     }
 }
 

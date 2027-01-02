@@ -297,6 +297,27 @@ struct ReconnectListsTests {
         #expect(world.shows(list) == true)
     }
 
+    /// The answer lands in any turn around the connect, also before the load of the connect has begun.
+    @Test(arguments: 0..<60, [200, 500]) func anOldAnswerAroundTheConnectSaysNothingOfTheChats(turns: Int, status: Int) async {
+        let world = await ReconnectWorld.showing(.chats)
+        await world.answer(.chats, status)
+        let old = await world.server.gate(ReconnectList.chats.request)
+        let pull = Task { await world.press(.chats) }
+        #expect(await until { await old.arrived.raised > 0 })
+        await world.answer(.chats, 200)
+        let new = await world.server.gate(ReconnectList.chats.request)
+        await old.release.raise()
+        for _ in 0..<turns { await Task.yield() }
+        world.directory.noteConnected()
+        #expect(await until { await new.arrived.raised > 0 })
+        #expect(world.shows(.chats) == true)
+        await world.pass(.seconds(2))
+        #expect(world.shows(.chats) == nil)
+        await new.release.raise()
+        #expect(await until { world.shows(.chats) == true })
+        await pull.value
+    }
+
     /// The old read never ends. Who waits for it is free with the new one.
     @Test(arguments: [ReconnectList.saved, .pins, .myTasks, .mentions, .tasks, .members]) func nobodyWaitsForAReadThatHangs(
         list: ReconnectList
