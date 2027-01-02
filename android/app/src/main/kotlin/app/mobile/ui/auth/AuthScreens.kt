@@ -99,6 +99,8 @@ import app.mobile.ui.tasks.TasksSection
 import app.mobile.ui.tasks.TasksViewModel
 import app.mobile.ui.push.NotificationPrompt
 import app.mobile.ui.workspace.WorkspaceGate
+import app.mobile.ui.workspace.WorkspaceMembersRoute
+import app.mobile.ui.workspace.WorkspaceMembersViewModel
 import kotlin.math.min
 import kotlinx.coroutines.delay
 
@@ -118,7 +120,9 @@ fun SessionRoot(
         val projectsViewModel: ProjectsViewModel = viewModel()
         val newProject by projectsViewModel.newProject.collectAsStateWithLifecycle()
         val newProjectWish by projectsViewModel.newWish.collectAsStateWithLifecycle()
-        WorkspaceGate(onNewProject = if (newProject.canCreate == true) projectsViewModel::wishNew else null) { workspaces, switcher ->
+        val membersViewModel: WorkspaceMembersViewModel = viewModel()
+        val membersWish by membersViewModel.wish.collectAsStateWithLifecycle()
+        WorkspaceGate(onNewProject = if (newProject.canCreate == true) projectsViewModel::wishNew else null, onMembers = membersViewModel::wishOpen) { workspaces, switcher ->
             val chatsViewModel: ChatsViewModel = viewModel()
             val tasksViewModel: TasksViewModel = viewModel()
             val newChannelViewModel: NewChannelViewModel = viewModel()
@@ -210,11 +214,14 @@ fun SessionRoot(
                             overview = { key, onBack, onEdit, onTasks -> ProjectRoute(projectsViewModel, slug.orEmpty(), key, onBack, onEdit, onTasks) },
                             edit = { key, onBack -> ProjectEditRoute(projectsViewModel, slug.orEmpty(), key, onBack) },
                             new = { onBack, onOpen -> NewProjectRoute(projectsViewModel, onBack, onOpen) },
+                            members = { onBack -> WorkspaceMembersRoute(membersViewModel, onBack) },
                         )
                     },
                     onPickProject = tasksViewModel::pickProject,
                     newProject = newProjectWish,
                     takeNewProject = projectsViewModel::takeNewWish,
+                    members = membersWish,
+                    takeMembers = membersViewModel::takeWish,
                 )
                 madeTask?.let { MadeTaskNotice(it, onOpen = tasksViewModel::openMadeTask, onClose = tasksViewModel::forgetMadeTask, onShown = tasksViewModel::madeTaskShown) }
                 val isForwardTold = ForwardNoticeHost(forwardViewModel, isCovered = madeTask != null || newTask != null)

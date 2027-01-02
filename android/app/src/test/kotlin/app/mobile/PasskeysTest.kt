@@ -383,7 +383,8 @@ class PasskeysTest {
             settings.enter()
             await { it.passkeys != null }
             settings.ask(settings.state.value.passkeys!![0])
-            settings.remove(settings.state.value.question!!, "", "")
+            // The thread of the answer may still hold the sign-in lock, and the question waits for it.
+            settings.remove(await { it.question != null }.question!!, "", "")
             val end = await { it.removing == null && it.question == null }
             assertEquals("x", end.unconfirmed?.id)
             assertEquals(1, server.requests.count { it.startsWith("POST") })

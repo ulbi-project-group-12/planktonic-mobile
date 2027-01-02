@@ -1,0 +1,454 @@
+package app.mobile.workspace
+
+import app.mobile.api.apis.WorkspaceApi
+import app.mobile.api.models.InviteCreateRequest
+import app.mobile.auth.SINGLE_SHOT_TIMEOUT_MS
+import app.mobile.auth.SessionApi
+import app.mobile.auth.SignInChangedException
+import app.mobile.auth.SignIns
+import app.mobile.auth.SignOutHook
+import app.mobile.auth.SignedIn
+import app.mobile.auth.leaving
+import app.mobile.chats.ClosedChannels
+import app.mobile.chats.ConversationRepository
+import app.mobile.di.ApplicationScope
+import app.mobile.di.SingleShot
+import app.mobile.projects.ProjectRefusal
+import app.mobile.realtime.UnconfirmedRows
+import app.mobile.tasks.Place
+import app.mobile.tasks.TaskRepository
+import app.mobile.tasks.hearingWorkspace
+import app.mobile.tasks.namesNoWorkspace
+import java.util.UUID
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** What the reader asked for, with the name of the person as it was then. */
+sealed interface MemberChange {
+    val userId: String
+    val name: String
+
+    data class SetRole(override val userId: String, override val name: String, val role: WorkspaceRole) : MemberChange
+    data class Remove(override val userId: String, override val name: String) : MemberChange
+}
+
+enum class MemberProblem {
+    /** The server says that the reader may not. */
+    FORBIDDEN,
+
+    /** The person's role is another one by now, and nothing was done. */
+    CHANGED,
+
+    /** The person is not in the workspace any more. */
+    LEFT,
+
+    /** It may have been done: no answer came. */
+    UNKNOWN,
+    OFFLINE,
+    RATE_LIMITED,
+    FAILED,
+}
+
+data class MemberNotice(val change: MemberChange, val problem: MemberProblem)
+
+enum class MembersFailure { FAILED, WORKSPACE_GONE }
+
+/** The people of a workspace. Without [people] and [failure] they are waited for. */
+data class WorkspaceMembersState(
+    val people: List<WorkspaceMember>? = null,
+    /** The reader's own; null while it is not known, and for a role that this app does not know: then nothing can be changed. */
+    val viewerRole: WorkspaceRole? = null,
+    /** The last read failed: [people] may be out of date. */
+    val failure: MembersFailure? = null,
+    /** The reader pulled the list, and waits. */
+    val isPulled: Boolean = false,
+    /** Out now. One at a time. */
+    val busy: MemberChange? = null,
+    val notice: MemberNotice? = null,
+    /** The time of a 429 to a change runs. */
+    val isResting: Boolean = false,
+) {
+    val canChange: Boolean get() = busy == null && !isResting
+}
+
+/**
+ * The people of a workspace with their roles (UL-627), in memory only, for one sign-in.
+ *
+ * Nothing is shown before the server said it. A change goes out once and is never repeated by itself; the row changes with its answer. Rows and the
+ * reader's role come from one read, and only from one that was asked for after the last connect, the last refusal and the last answer to a change: each of
+ * them replaces the read that is out. What a change is refused with is followed by one read, whatever that one says.
+ *
+ * A refusal of the workspace goes the way of all ([hearingWorkspace]), and comes back from there ([ClosedChannels.workspaces]). Only a list of the chats
+ * opens it again; the people are read once then. After a connect the rows go by [UnconfirmedRows].
+ */
+@Singleton
+class WorkspaceMembersRepository @Inject constructor(
+    private val api: SessionApi<WorkspaceApi>,
+    /** Never repeated by the network stack: "never left" has to mean it. */
+    @param:SingleShot private val changeApi: SessionApi<WorkspaceApi>,
+    private val signIns: SignIns,
+    @param:ApplicationScope private val scope: CoroutineScope,
+    private val tasks: TaskRepository,
+    private val closed: ClosedChannels,
+    private val conversations: ConversationRepository,
+) : SignOutHook {
+    private val lock = Any()
+
+    private inner class Kept(val place: Place) {
+        val state = MutableStateFlow(WorkspaceMembersState())
+
+        /** Screens that show it: during a transition the next one comes before the last one goes. */
+        var screens = 0
+        var reading: Job? = null
+
+        /** One read once the [rest] is over. */
+        var isWanted = false
+        var rest: Job? = null
+
+        /** The newest refusal of the workspace that is dealt with here. */
+        var bar = 0L
+
+        /** Not read since the workspace was refused. */
+        var isShut = false
+
+        /** People whose removal was sent, and the answer lost. */
+        val lostRemovals = mutableSetOf<String>()
+
+        val doubt = UnconfirmedRows { isDue -> synchronized(lock) { if (isDue()) dropRows() } }
+
+        val isRefused: Boolean get() = closed.isRefusedWorkspace(place.slug)
+        val isCurrent: Boolean get() = kept[place] === this && signIns.current == place.signIn
+
+        fun dropRows() = state.update { it.copy(people = null, viewerRole = null, isPulled = false) }
+    }
+
+    private val kept = mutableMapOf<Place, Kept>()
+    private var isLive = false
+
+    init {
+        scope.launch { closed.closingsTold.collect { hearWorkspaces() } }
+        scope.launch { closed.workspaces.collect { hearWorkspaces() } }
+    }
+
+    private fun hearWorkspaces(): Unit = synchronized(lock) { kept.values.toList().forEach(::checkWorkspace) }
+
+    /**
+     * The workspace was refused, whoever asked: what was known or asked for before is worth nothing, and nobody is named. Also when it is open again by
+     * now. Before anything else that is done with [one].
+     */
+    private fun checkWorkspace(one: Kept) {
+        val refusedAt = closed.workspaceRefusedAt(one.place.slug)
+        if (refusedAt > one.bar || (one.isRefused && !one.isShut)) {
+            one.bar = refusedAt
+            one.isShut = true
+            endRead(one)
+            one.doubt.settle()
+            one.dropRows()
+            one.state.update { it.copy(notice = null, failure = MembersFailure.WORKSPACE_GONE) }
+        }
+        if (!one.isShut || one.isRefused) return
+        one.isShut = false
+        one.state.update { it.copy(failure = null) }
+        read(one)
+    }
+
+    private fun keptOf(place: Place) = kept.getOrPut(place) { Kept(place) }.also(::checkWorkspace)
+
+    fun state(place: Place): StateFlow<WorkspaceMembersState> = synchronized(lock) { keptOf(place).state.asStateFlow() }
+
+    // The screen
+
+    /** The screen is opened anew: what an earlier visit was told is over. */
+    fun start(place: Place): Unit = synchronized(lock) {
+        keptOf(place).state.update { it.copy(notice = null) }
+    }
+
+    /** The list came on screen; it is read, whatever is here. */
+    fun show(place: Place): Unit = synchronized(lock) {
+        val one = keptOf(place)
+        one.screens += 1
+        if (one.reading == null) read(one)
+    }
+
+    fun hide(place: Place): Unit = synchronized(lock) {
+        val one = kept[place] ?: return
+        one.screens = maxOf(0, one.screens - 1)
+    }
+
+    /** The reader pulls the list or presses "Try again", also during the wait of a 429. */
+    fun refresh(place: Place): Unit = synchronized(lock) {
+        val one = kept[place] ?: return
+        checkWorkspace(one)
+        // A workspace comes back with the list of its chats only.
+        if (one.isRefused) return reload(place.slug)
+        one.rest?.cancel()
+        one.rest = null
+        if (one.reading == null) read(one)
+        if (one.reading != null) one.state.update { it.copy(isPulled = it.people != null) }
+    }
+
+    /** Something else says that the list may be wrong. */
+    fun reread(place: Place): Unit = synchronized(lock) { kept[place]?.let { read(it, isNew = true) } }
+
+    private fun reload(slug: String) {
+        scope.launch {
+            try {
+                conversations.refresh(slug)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // It stays closed, and can be asked for again.
+            }
+        }
+    }
+
+    // What others tell
+
+    /** A connect, before any other read: what was missed is unknown, a lost right too. */
+    fun connected(): Unit = synchronized(lock) {
+        isLive = true
+        for (one in kept.values.toList()) {
+            if (one.doubt.connected(scope, hasRows = one.state.value.people != null, isShown = one.screens > 0)) one.dropRows()
+            read(one, isNew = true)
+        }
+    }
+
+    fun disconnected(): Unit = synchronized(lock) { isLive = false }
+
+    /** An event says that the reader's own role in the workspace changed. Nothing can be changed until it is known. */
+    fun changed(slug: String): Unit = synchronized(lock) {
+        for (one in kept.values.toList()) if (one.place.slug == slug) {
+            one.state.update { it.copy(viewerRole = null) }
+            read(one, isNew = true)
+        }
+    }
+
+    // Reading
+
+    /** [isNew]: what is out says nothing any more. */
+    private fun read(one: Kept, isNew: Boolean = false) {
+        if (one.reading != null && !isNew) return
+        endRead(one)
+        // Nobody waits for it, and a later screen asks anew.
+        if (one.screens == 0 || !one.isCurrent || one.isRefused) return
+        if (one.rest?.isActive == true) {
+            one.isWanted = true
+            return
+        }
+        if (one.state.value.people == null) one.state.update { it.copy(failure = null) }
+        val job = scope.launch(start = CoroutineStart.LAZY) { ask(one, coroutineContext.job) }
+        one.reading = job
+        job.start()
+    }
+
+    private fun endRead(one: Kept) {
+        one.reading?.cancel()
+        one.reading = null
+        one.isWanted = false
+        one.state.update { it.copy(isPulled = false) }
+    }
+
+    private class Answer(val people: List<WorkspaceMember>, val viewerRole: WorkspaceRole?)
+
+    private suspend fun ask(one: Kept, job: Job) = signIns.boundOr(Unit, one.place.signIn) {
+        val slug = one.place.slug
+        val answer = attempt {
+            coroutineScope {
+                val people = async { hearingWorkspace(tasks, slug) { api { workspaceListMembers(slug) } } }
+                val own = async { hearingWorkspace(tasks, slug) { api { workspaceGetBySlug(slug) } } }
+                Answer(people.await().map { WorkspaceMember("${it.userId}", it.name, WorkspaceRole.of(it.role)) }, WorkspaceRole.of(own.await().role))
+            }
+        }
+        val refusal = answer.exceptionOrNull()?.let(::ProjectRefusal)
+        write {
+            synchronized(lock) {
+                checkWorkspace(one)
+                if (one.reading !== job) return@synchronized
+                one.reading = null
+                one.state.update { it.copy(isPulled = false) }
+                if (refusal == null) take(one, answer.getOrThrow()) else fail(one, refusal)
+            }
+        }
+    }
+
+    private fun take(one: Kept, answer: Answer) {
+        one.doubt.settle()
+        one.state.update { now ->
+            now.copy(people = answer.people, viewerRole = answer.viewerRole, failure = null, notice = now.notice?.takeUnless { isMet(it, answer.people) })
+        }
+    }
+
+    /** The list shows what was asked for: there is nothing to say of how it came to be. */
+    private fun isMet(notice: MemberNotice, people: List<WorkspaceMember>): Boolean {
+        if (notice.problem != MemberProblem.UNKNOWN && notice.problem != MemberProblem.FORBIDDEN && notice.problem != MemberProblem.CHANGED) return false
+        val person = people.firstOrNull { it.userId == notice.change.userId }
+        return when (val change = notice.change) {
+            is MemberChange.SetRole -> person?.role == change.role
+            is MemberChange.Remove -> person == null
+        }
+    }
+
+    private fun fail(one: Kept, refusal: ProjectRefusal) {
+        refusal.waitMs?.let { wait ->
+            one.rest = scope.launch {
+                delay(wait)
+                synchronized(lock) {
+                    if (one.rest !== coroutineContext.job) return@synchronized
+                    one.rest = null
+                    if (one.isWanted) read(one)
+                }
+            }
+        }
+        if (one.doubt.failed(isLive)) one.dropRows()
+        one.state.update { it.copy(failure = MembersFailure.FAILED) }
+    }
+
+    // Changing
+
+    fun setRole(place: Place, userId: String, role: WorkspaceRole): Unit = change(place, userId) { viewer, person ->
+        MemberChange.SetRole(person.userId, person.name, role).takeIf { canChangeRole(viewer, person.role, role) }
+    }
+
+    fun remove(place: Place, userId: String): Unit = change(place, userId) { viewer, person ->
+        MemberChange.Remove(person.userId, person.name).takeIf { canRemove(viewer, person.role) }
+    }
+
+    private fun change(place: Place, userId: String, changeOf: (viewer: WorkspaceRole?, WorkspaceMember) -> MemberChange?): Unit = synchronized(lock) {
+        val one = kept[place]?.takeIf { it.isCurrent } ?: return
+        checkWorkspace(one)
+        val now = one.state.value
+        val self = signIns.user.value
+        if (!now.canChange || self == null || self.equals(userId, ignoreCase = true)) return
+        // The right as it is now, and not as it was when the menu or the question opened.
+        val change = now.people?.firstOrNull { it.userId == userId }?.let { changeOf(now.viewerRole, it) } ?: return
+        one.state.update { it.copy(busy = change, notice = null) }
+        val bar = one.bar
+        scope.launch { send(one, change, bar) }
+    }
+
+    /** [bar]: the newest refusal of the workspace at the press. */
+    private suspend fun send(one: Kept, change: MemberChange, bar: Long) = signIns.boundOr(Unit, one.place.signIn) {
+        val slug = one.place.slug
+        val id = UUID.fromString(change.userId)
+        // Also after a wait for a token: not to a workspace that was refused since the press.
+        val mayLeave: suspend () -> Boolean = { !one.isRefused && closed.workspaceRefusedAt(slug) <= bar }
+        // Null without an answer in time. The role is null after a removal.
+        val answer = withTimeoutOrNull(SINGLE_SHOT_TIMEOUT_MS) {
+            attempt {
+                hearingWorkspace(tasks, slug, { it.namesNoWorkspace() }) {
+                    leaving(mayLeave) {
+                        when (change) {
+                            is MemberChange.SetRole -> changeApi { workspaceChangeMemberRole(slug, id, InviteCreateRequest(wireOf(change.role))) }.role
+                            is MemberChange.Remove -> {
+                                changeApi { workspaceRemoveMember(slug, id) }
+                                null
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val refusal = answer?.exceptionOrNull()?.let(::ProjectRefusal)
+        write {
+            synchronized(lock) {
+                checkWorkspace(one)
+                one.state.update { it.copy(busy = null) }
+                // Refused since the press: the word is of another time, and the people are read again, or will be.
+                if (one.bar > bar) read(one, isNew = true)
+                else if (answer?.isSuccess == true) done(one, change, answer.getOrNull()) else refused(one, change, refusal)
+            }
+        }
+    }
+
+    private fun done(one: Kept, change: MemberChange, role: String?) {
+        when (change) {
+            is MemberChange.SetRole -> one.state.update { now -> now.copy(people = now.people?.map { if (it.userId == change.userId) it.copy(role = role?.let(WorkspaceRole::of)) else it }) }
+            is MemberChange.Remove -> dropPerson(one, change.userId)
+        }
+        // What was asked for before this may not have it.
+        if (one.reading != null || one.isWanted) read(one, isNew = true)
+    }
+
+    private fun dropPerson(one: Kept, userId: String) {
+        one.state.update { now -> now.copy(people = now.people?.filterNot { it.userId == userId }) }
+    }
+
+    /** [refusal] is null without an answer. One read follows where the list may be wrong, and never another by itself. */
+    private fun refused(one: Kept, change: MemberChange, refusal: ProjectRefusal?) {
+        fun tell(problem: MemberProblem) = one.state.update { it.copy(notice = MemberNotice(change, problem)) }
+        when {
+            refusal == null || refusal.mayHaveLanded -> {
+                if (change is MemberChange.Remove) one.lostRemovals += change.userId
+                tell(MemberProblem.UNKNOWN)
+            }
+            refusal.status == 404 && refusal.code == "workspace.member_not_found" -> {
+                // The earlier try had done it, or somebody else: the person is out, as was asked.
+                val isRepeat = change is MemberChange.Remove && change.userId in one.lostRemovals
+                dropPerson(one, change.userId)
+                if (!isRepeat) tell(MemberProblem.LEFT)
+            }
+            refusal.status == 403 && refusal.isOfPlace -> {
+                one.state.update { it.copy(viewerRole = null) }
+                tell(MemberProblem.FORBIDDEN)
+            }
+            refusal.status == 409 -> tell(MemberProblem.CHANGED)
+            else -> {
+                tell(
+                    when {
+                        refusal.neverLeft && !refusal.wasHeld -> MemberProblem.OFFLINE
+                        refusal.waitMs != null -> MemberProblem.RATE_LIMITED
+                        else -> MemberProblem.FAILED
+                    },
+                )
+                refusal.waitMs?.let { rest(one, it) }
+                return
+            }
+        }
+        read(one, isNew = true)
+    }
+
+    private fun rest(one: Kept, waitMs: Long) {
+        one.state.update { it.copy(isResting = true) }
+        scope.launch {
+            delay(waitMs)
+            synchronized(lock) { one.state.update { it.copy(isResting = false) } }
+        }
+    }
+
+    override suspend fun onSignOut(): Unit = synchronized(lock) {
+        for (one in kept.values) {
+            endRead(one)
+            one.rest?.cancel()
+            one.doubt.settle()
+            one.state.value = WorkspaceMembersState()
+        }
+        kept.clear()
+    }
+
+    private fun wireOf(role: WorkspaceRole) = if (role == WorkspaceRole.ADMIN) InviteCreateRequest.Role.ADMIN else InviteCreateRequest.Role.MEMBER
+
+    /** The result of a request. What ends the work itself is thrown on. */
+    private suspend fun <T> attempt(ask: suspend () -> T): Result<T> = try {
+        Result.success(ask())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (ended: SignInChangedException) {
+        throw ended
+    } catch (error: Exception) {
+        Result.failure(error)
+    }
+}

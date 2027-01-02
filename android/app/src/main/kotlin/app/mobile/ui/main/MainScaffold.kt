@@ -53,6 +53,7 @@ import app.mobile.ui.chats.ThreadKey
 import app.mobile.ui.chats.ProjectScreens
 import app.mobile.ui.chats.closeChannel
 import app.mobile.ui.chats.keepProjectsOf
+import app.mobile.ui.chats.openMembers
 import app.mobile.ui.chats.openNewProject
 import app.mobile.ui.chats.openChannel
 import app.mobile.ui.chats.openThread
@@ -132,6 +133,9 @@ fun MainScaffold(
     /** "New project" was asked for, in any tab; the shell opens the form if [takeNewProject] says so. */
     newProject: Boolean = false,
     takeNewProject: () -> Boolean = { true },
+    /** The same of "Members" (UL-627). */
+    members: Boolean = false,
+    takeMembers: () -> Boolean = { true },
 ) {
     var destination by rememberSaveable { mutableStateOf(initialDestination) }
     val chatsBackStack = rememberNavBackStack(ChannelListKey)
@@ -189,6 +193,11 @@ fun MainScaffold(
         if (!newProject || workspaceSlug == null || !takeNewProject()) return@LaunchedEffect
         destination = Destination.CHATS
         chatsBackStack.openNewProject(workspaceSlug)
+    }
+    LaunchedEffect(members) {
+        if (!members || workspaceSlug == null || !takeMembers()) return@LaunchedEffect
+        destination = Destination.CHATS
+        chatsBackStack.openMembers(workspaceSlug)
     }
     val openProjectTasks: (String) -> Unit = { projectKey ->
         onPickProject(projectKey)

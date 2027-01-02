@@ -9,6 +9,7 @@ import app.mobile.data.local.AppDatabase
 import app.mobile.data.local.WorkspaceDao
 import app.mobile.workspace.CurrentWorkspaceStore
 import app.mobile.workspace.PreferencesCurrentWorkspaceStore
+import app.mobile.workspace.WorkspaceMembersRepository
 import app.mobile.workspace.WorkspaceRepository
 import dagger.Binds
 import dagger.Module
@@ -52,6 +53,10 @@ interface WorkspaceBindingsModule {
     @Binds
     @IntoSet
     fun newProjectsSignOut(projects: app.mobile.projects.NewProjects): SignOutHook
+
+    @Binds
+    @IntoSet
+    fun workspaceMembersSignOut(members: WorkspaceMembersRepository): SignOutHook
 
     /** Declares the set, so it exists even when no feature contributes to it. */
     @Multibinds

@@ -1,0 +1,56 @@
+package app.mobile.workspace
+
+import java.text.Collator
+import java.util.Locale
+
+enum class WorkspaceRole {
+    OWNER,
+    ADMIN,
+    MEMBER;
+
+    companion object {
+        /** Null for a role that this app does not know yet: it gives no right, and nobody can take one from it. */
+        fun of(name: String): WorkspaceRole? = entries.firstOrNull { it.name == name }
+    }
+}
+
+/** Somebody in the workspace. [userId] is in lower case; [role] is null when this app does not know it. */
+data class WorkspaceMember(val userId: String, val name: String, val role: WorkspaceRole?)
+
+/** What the menu of a person offers, in its order. */
+sealed interface MemberAction {
+    data object Message : MemberAction
+
+    /** [isCurrent]: the role that the person has, which is shown and changes nothing. */
+    data class SetRole(val role: WorkspaceRole, val isCurrent: Boolean) : MemberAction
+    data object Remove : MemberAction
+}
+
+/** As `changeMemberRole` of the server decides (`access.service.ts`): only the owner, and only between admin and member. */
+fun canChangeRole(viewer: WorkspaceRole?, target: WorkspaceRole?, to: WorkspaceRole): Boolean =
+    viewer == WorkspaceRole.OWNER &&
+        ((target == WorkspaceRole.ADMIN && to == WorkspaceRole.MEMBER) || (target == WorkspaceRole.MEMBER && to == WorkspaceRole.ADMIN))
+
+/** As `removeMember` of the server decides: the owner removes anybody else, an admin removes members. */
+fun canRemove(viewer: WorkspaceRole?, target: WorkspaceRole?): Boolean = when (viewer) {
+    WorkspaceRole.OWNER -> target == WorkspaceRole.ADMIN || target == WorkspaceRole.MEMBER
+    WorkspaceRole.ADMIN -> target == WorkspaceRole.MEMBER
+    WorkspaceRole.MEMBER, null -> false
+}
+
+/** What [viewer], whose own id is [viewerId], may do with [target]. Nothing with themself, and nothing while nobody knows who they are. */
+fun actionsFor(viewerId: String?, viewer: WorkspaceRole?, target: WorkspaceMember): List<MemberAction> {
+    if (viewerId == null || viewerId.equals(target.userId, ignoreCase = true)) return emptyList()
+    return buildList {
+        add(MemberAction.Message)
+        val roles = listOf(WorkspaceRole.ADMIN, WorkspaceRole.MEMBER)
+        if (roles.any { canChangeRole(viewer, target.role, it) }) roles.forEach { add(MemberAction.SetRole(it, isCurrent = it == target.role)) }
+        if (canRemove(viewer, target.role)) add(MemberAction.Remove)
+    }
+}
+
+/** The owner first, then by name as [locale] sorts names, without regard to case. */
+fun List<WorkspaceMember>.inOrder(locale: Locale): List<WorkspaceMember> {
+    val names = Collator.getInstance(locale).apply { strength = Collator.SECONDARY }
+    return sortedWith(compareBy<WorkspaceMember> { it.role != WorkspaceRole.OWNER }.thenComparing({ it.name }, names))
+}

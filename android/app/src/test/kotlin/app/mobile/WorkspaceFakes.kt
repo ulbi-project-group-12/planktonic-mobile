@@ -95,6 +95,9 @@ class FakeWorkspaceApi : WorkspaceApi {
     var projectByKey: suspend (slug: String, key: String) -> ProjectGetByKey200Response = { _, _ -> unused() }
     var updateProject: suspend (slug: String, key: String, ProjectUpdateRequest) -> ProjectList200ResponseInner = { _, _, _ -> unused() }
 
+    var changeRole: suspend (slug: String, UUID, role: String) -> AdminTransferWorkspace200Response = { _, _, _ -> unused() }
+    var removeMember: suspend (slug: String, UUID) -> Unit = { _, _ -> unused() }
+
     /** Test hook while the people are being read. */
     var beforeMembers: suspend () -> Unit = {}
 
@@ -145,14 +148,14 @@ class FakeWorkspaceApi : WorkspaceApi {
         slug: String,
         userId: UUID,
         inviteCreateRequest: InviteCreateRequest,
-    ): AdminTransferWorkspace200Response = unused()
+    ): AdminTransferWorkspace200Response = changeRole(slug, userId, inviteCreateRequest.role.value)
 
     override suspend fun workspaceListMembers(slug: String, includeBlocked: WorkspaceApi.IncludeBlockedWorkspaceListMembers?): List<WorkspaceListMembers200ResponseInner> {
         beforeMembers()
         return members(slug)
     }
 
-    override suspend fun workspaceRemoveMember(slug: String, userId: UUID): Unit = unused()
+    override suspend fun workspaceRemoveMember(slug: String, userId: UUID): Unit = removeMember(slug, userId)
 
     var presence: suspend (String) -> WorkspaceGetPresence200Response = { unused() }
 

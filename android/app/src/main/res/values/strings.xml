@@ -1085,4 +1085,25 @@
     <string name="project_create_unknown">No clear answer: a project with the key %1$s may have been created. You can try again with the same key: there will be no second one.</string>
     <string name="project_create_unchecked">Couldn’t check whether the earlier project was created, so a new one wasn’t sent. Try again.</string>
     <string name="project_create_found">The project “%1$s” (%2$s) is in the workspace now. It may be the one you asked for.</string>
+    <string name="members_title">Members</string>
+    <string name="members_loading">Loading members</string>
+    <string name="members_load_failed">Couldn’t load members</string>
+    <string name="members_empty">No members yet</string>
+    <string name="members_role_owner">Owner</string>
+    <string name="members_role_admin">Admin</string>
+    <string name="members_role_member">Member</string>
+    <string name="members_actions">Actions: %1$s</string>
+    <string name="members_message">Message</string>
+    <string name="members_message_failed">Could not open the conversation</string>
+    <string name="members_set_role">Role: %1$s</string>
+    <string name="members_role_failed">Couldn’t change the role</string>
+    <string name="members_remove">Remove</string>
+    <string name="members_remove_title">Remove from the workspace?</string>
+    <string name="members_remove_body">%1$s will lose access to the workspace, its projects and channels, and their tasks will have no assignee. They can come back by a new invitation.</string>
+    <string name="members_remove_failed">Couldn’t remove the member</string>
+    <string name="members_forbidden">You don’t have the right to make this change, or the member’s role is already different.</string>
+    <string name="members_changed">Someone has just changed this member’s role. Your change was not made.</string>
+    <string name="members_left">This person is no longer a member of the workspace.</string>
+    <string name="members_role_unknown">No answer from the server: the role may have changed (%1$s). Check the list before you try again.</string>
+    <string name="members_remove_unknown">No answer from the server: the member may have been removed (%1$s). Check the list before you try again.</string>
 </resources>
