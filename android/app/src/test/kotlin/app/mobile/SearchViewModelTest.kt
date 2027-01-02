@@ -57,8 +57,10 @@ class SearchViewModelTest {
         viewModel.submit()
         now()
         assertEquals("deploy", viewModel.state.value?.query)
+        val list = viewModel.list
         workspaces.switchTo("other")
         now()
+        assertTrue(list !== viewModel.list)
         assertEquals("", viewModel.text)
         assertEquals("other", viewModel.state.value?.slug)
         assertEquals("", viewModel.state.value?.query)

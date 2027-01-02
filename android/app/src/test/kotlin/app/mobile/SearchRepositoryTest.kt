@@ -467,4 +467,127 @@ class SearchRepositoryTest {
         assertEquals(SearchFailure.WORKSPACE_GONE, state.failure)
         assertEquals("deploy", state.query)
     }
+
+    /** A server with [count] hits, which pages them as it is asked. */
+    private fun SearchWorld.paged(count: Int = 100) {
+        server.answer = { asked ->
+            val start = asked.cursor?.toInt() ?: 0
+            val end = minOf(start + asked.limit!!.toInt(), count)
+            searchPage(*IntArray(end - start) { start + it + 1 }, next = if (end < count) "$end" else null)
+        }
+    }
+
+    private fun SearchWorld.limits() = server.asked.map { it.limit to it.cursor }
+
+    private fun SearchWorld.more() {
+        search.loadMore()
+        now()
+    }
+
+    private fun shownUpTo(n: Long): List<Long?> = (1L..n).toList()
+
+    @Test
+    fun aRereadTakesAsManyPagesAsWereLoaded() = searchWorld {
+        paged()
+        submit("deploy")
+        repeat(3) { more() }
+        server.asked.clear()
+        server.holds = true
+        connect()
+        answer(0)
+        // Nothing of it shows before all of it is in.
+        assertEquals(shownUpTo(80), hits())
+        answer(1)
+        assertEquals(listOf("50" to null, "30" to "50"), limits())
+        assertEquals(shownUpTo(80), hits())
+        assertTrue(state.hasMore)
+        server.holds = false
+        more()
+        assertEquals("80", server.asked.last().cursor)
+        assertEquals(shownUpTo(100), hits())
+    }
+
+    @Test
+    fun theNumberOfPagesOutlivesTheTimerAndASecondConnect() = searchWorld {
+        paged()
+        submit("deploy")
+        more()
+        server.holds = true
+        connect()
+        later(2_000)
+        assertNull(state.hits)
+        server.asked.clear()
+        server.holds = false
+        connect()
+        assertEquals(listOf("40" to null), limits())
+        assertEquals(shownUpTo(40), hits())
+    }
+
+    @Test
+    fun aPageThatWasAskedForCountsAtAConnect() = searchWorld {
+        paged()
+        submit("deploy")
+        server.holds = true
+        more()
+        connect()
+        assertEquals("40", server.asked.last().limit)
+        answer(2)
+        assertEquals(shownUpTo(40), hits())
+    }
+
+    @Test
+    fun anotherSearchStartsWithOnePage() = searchWorld {
+        paged()
+        submit("deploy")
+        more()
+        submit("release")
+        assertEquals("20", server.asked.last().limit)
+        more()
+        apply(SearchFilters(authorId = AUTHOR))
+        assertEquals("20", server.asked.last().limit)
+    }
+
+    @Test
+    fun aPageThatIsOutGoesWithTheOldHits() = searchWorld {
+        server.answer = { if (it.cursor == null) searchPage(1, next = "c1") else throw limited(1_000) }
+        submit("deploy")
+        more()
+        connect()
+        later(1_000)
+        server.answer = { searchPage(2) }
+        server.holds = true
+        more()
+        assertTrue(state.loadingMore)
+        later(1_000)
+        assertNull(state.hits)
+        assertFalse(state.loadingMore)
+        answer(server.asked.lastIndex)
+        assertNull(state.hits)
+    }
+
+    @Test
+    fun theSearchKeyDuringAWaitKeepsTheHitsOfThatQuery() = searchWorld {
+        server.answer = { if (it.cursor == null) searchPage(1, next = "c1") else throw limited(9_000) }
+        submit("deploy")
+        more()
+        submit("deploy")
+        assertEquals(listOf<Long?>(1), hits())
+        assertEquals(2, server.asked.size)
+        // Another query has no hits of its own to show.
+        submit("release")
+        assertNull(state.hits)
+        assertEquals(SearchFailure.RATE_LIMITED, state.failure)
+    }
+
+    @Test
+    fun aRequestThatHasNotLeftYetDoesNotLeaveInAnotherSignIn() = searchWorld {
+        search.submit("deploy")
+        // A new sign-in that no hook told of: the request is still to be sent.
+        tokens.signIns.change {
+            tokens.save(null)
+            tokens.save(app.mobile.auth.Tokens("b", "b"))
+        }
+        now()
+        assertEquals(0, server.asked.size)
+    }
 }

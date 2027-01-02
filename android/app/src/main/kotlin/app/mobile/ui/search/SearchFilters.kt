@@ -28,6 +28,7 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
@@ -53,6 +54,7 @@ import java.time.format.FormatStyle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SearchFiltersSheet(
+    workspace: String?,
     applied: SearchFilters,
     offer: SearchOffer,
     authors: WorkspaceMembersState,
@@ -63,7 +65,7 @@ internal fun SearchFiltersSheet(
     // Never half open: "Done" would be below the screen.
     val sheet = rememberBottomSheetState(SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))
     ModalBottomSheet(onDismissRequest = onClose, sheetState = sheet) {
-        SearchFiltersForm(applied, offer, authors, onReloadAuthors, onApply, onClose)
+        SearchFiltersForm(workspace, applied, offer, authors, onReloadAuthors, onApply, onClose)
     }
 }
 
@@ -74,13 +76,15 @@ private val FILTERS_SAVER = Saver<SearchFilters, ArrayList<String?>>(
 
 @Composable
 internal fun SearchFiltersForm(
+    workspace: String?,
     applied: SearchFilters,
     offer: SearchOffer,
     authors: WorkspaceMembersState,
     onReloadAuthors: () -> Unit,
     onApply: (SearchFilters) -> Unit,
     onClose: () -> Unit,
-) {
+    // A draft is of one workspace: ids of another would be sent to this one.
+) = key(workspace) {
     var draft by rememberSaveable(stateSaver = FILTERS_SAVER) { mutableStateOf(applied) }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(R.string.search_filters), style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })

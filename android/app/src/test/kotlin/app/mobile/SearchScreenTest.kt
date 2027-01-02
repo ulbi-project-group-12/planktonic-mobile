@@ -143,7 +143,19 @@ class SearchScreenTest {
     private val applied = mutableListOf<SearchFilters>()
 
     private fun form(filters: SearchFilters = SearchFilters(), authors: WorkspaceMembersState = people) =
-        show { SearchFiltersForm(filters, offer, authors, { done += "reload" }, { applied += it }, { done += "close" }) }
+        show { SearchFiltersForm(workspace, filters, offer, authors, { done += "reload" }, { applied += it }, { done += "close" }) }
+
+    private var workspace by mutableStateOf("team")
+
+    @Test
+    fun theDraftOfOneWorkspaceIsNotAppliedToAnother() {
+        form()
+        pick("Any project", "Website")
+        workspace = "other"
+        compose.waitForIdle()
+        compose.onNodeWithText("Done").performScrollTo().performClick()
+        assertEquals(listOf(SearchFilters()), applied)
+    }
 
     private fun pick(field: String, option: String) {
         compose.onNodeWithText(field).performScrollTo().performClick()

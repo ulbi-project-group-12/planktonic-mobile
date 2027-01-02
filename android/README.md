@@ -837,10 +837,13 @@ Versions without a path in their filter leave its links to the browser.
     other filters, another workspace, a refusal, a connect or a sign-out drop it, and nothing of it shows.
   - The server allows 10 searches in 5 seconds and 30 a minute. After a 429 the screen says the wait and nothing is sent
     until it ends; nothing is repeated by itself. A search over its time (`search.timeout`) has its own text.
-  - A day is sent as the half-open interval of the device's zone: `from` at its start, `to` at the start of the next one.
+  - A day is sent as the half-open interval of the device's zone: `from` at its start, `to` at the start of the next one,
+    as an instant in UTC with seconds (`network/QueryTimes`, for every time in a query or a path).
     A fragment is plain text, never Markdown or HTML.
   - Hits of a channel that is lost go, and so does a filter that names it. Only `workspace.not_found` closes the workspace;
     its filters wait for it. After a connect the hits stay 2 seconds at most (`UnconfirmedRows`).
+  - A reread takes as many pages as were loaded or asked for, in pages of up to 50, and shows them all at once.
+    The place in the results is kept while the tab is away.
   - The members of "Author" are those of `WorkspaceMembersRepository`.
   - Replies in threads are not asked for yet: the API client has no `replies` (UL-916 of the server). A hit already has a
     nullable `seq` and a `threadRootId`, and the open action takes both.

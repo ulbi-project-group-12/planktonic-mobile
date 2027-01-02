@@ -1,10 +1,12 @@
 package app.mobile.search
 
 import app.mobile.api.apis.SearchApi
+import app.mobile.api.models.SearchMessages200Response
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignInChangedException
 import app.mobile.auth.SignIns
 import app.mobile.auth.SignOutHook
+import app.mobile.auth.SignedIn
 import app.mobile.chats.ClosedChannels
 import app.mobile.chats.ConversationRepository
 import app.mobile.di.ApplicationScope
@@ -82,7 +84,8 @@ class SearchRepository @Inject constructor(
     @param:ApplicationScope private val scope: CoroutineScope,
     private val tasks: TaskRepository? = null,
 ) : SignOutHook {
-    private class Request(val signIn: Int, val slug: String, val query: String, val filters: SearchFilters)
+    /** [pages]: how many the first read takes; for the next page it says nothing. */
+    private class Request(val signIn: Int, val slug: String, val query: String, val filters: SearchFilters, val pages: Int)
 
     private val lock = Any()
 
@@ -93,6 +96,10 @@ class SearchRepository @Inject constructor(
     private var request: Request? = null
     private var asking: Job? = null
     private var cursor: String? = null
+
+    /** Pages in [SearchState.hits], and those that the reader has of this search or asked for: what a reread takes. */
+    private var loaded = 0
+    private var wanted = 1
     private var typing: Job? = null
     private var rows: Job? = null
     private var rest: Job? = null
@@ -145,6 +152,7 @@ class SearchRepository @Inject constructor(
         isStale = false
         isShut = false
         bar = 0
+        wanted = 1
         value = SearchState(slug = slug, waitSeconds = value.waitSeconds)
         if (slug == null) return
         rows = scope.launch { conversations.observe(slug).collect { synchronized(lock) { prune() } } }
@@ -177,6 +185,8 @@ class SearchRepository @Inject constructor(
         val query = normalizeQuery(raw)
         if (query.isEmpty() || value.slug == null) return
         if (query == value.query && value.loading && value.hits == null) return
+        // Nothing can be sent, and what is there is of this very search.
+        if (query == value.query && value.waitSeconds != null && value.hits != null) return
         search(query)
     }
 
@@ -185,6 +195,7 @@ class SearchRepository @Inject constructor(
         val kept = keep(next)
         if (kept == value.filters) return
         value = value.copy(filters = kept)
+        wanted = 1
         if (value.query.isNotEmpty()) run()
     }
 
@@ -221,8 +232,9 @@ class SearchRepository @Inject constructor(
         val from = cursor ?: return
         if (now.hits == null || now.loading || now.loadingMore || now.waitSeconds != null) return
         val signIn = signIns.current ?: return
-        val next = Request(signIn, slug, now.query, now.filters)
+        val next = Request(signIn, slug, now.query, now.filters, pages = 1)
         request = next
+        wanted = loaded + 1
         value = now.copy(loadingMore = true, moreFailure = null)
         send(next, from)
     }
@@ -237,6 +249,7 @@ class SearchRepository @Inject constructor(
 
     private fun search(query: String) {
         value = value.copy(query = query)
+        wanted = 1
         run()
     }
 
@@ -247,6 +260,7 @@ class SearchRepository @Inject constructor(
         isStale = false
         if (!isReread) {
             cursor = null
+            loaded = 0
             value = value.copy(hits = null, approximate = false, hasMore = false)
         }
         value = value.copy(failure = null, moreFailure = null)
@@ -260,7 +274,7 @@ class SearchRepository @Inject constructor(
             value = value.copy(failure = SearchFailure.RATE_LIMITED)
             return
         }
-        val next = Request(signIn, slug, value.query, value.filters)
+        val next = Request(signIn, slug, value.query, value.filters, wanted)
         request = next
         value = value.copy(loading = true)
         send(next, null)
@@ -276,7 +290,10 @@ class SearchRepository @Inject constructor(
     }
 
     private fun dropHits() {
+        // A next page that is out would stand alone.
+        if (value.loadingMore) drop(keepsDoubt = true)
         cursor = null
+        loaded = 0
         value = value.copy(hits = null, approximate = false, hasMore = false, moreFailure = null)
     }
 
@@ -346,22 +363,8 @@ class SearchRepository @Inject constructor(
     }
 
     private suspend fun ask(sent: Request, from: String?) = signIns.boundOr(Unit, sent.signIn) {
-        val filters = sent.filters
-        val (after, before) = filters.apiInterval(ZoneId.systemDefault())
         val answer = try {
-            Result.success(
-                hearingWorkspace(tasks, sent.slug, { it.namesNoWorkspace() }) {
-                    api {
-                        searchMessages(
-                            sent.slug, sent.query, cursor = from, limit = PAGE_SIZE,
-                            projectId = filters.projectId?.let(UUID::fromString),
-                            channelIds = filters.channelId?.let { listOf(UUID.fromString(it)) },
-                            authorId = filters.authorId?.let(UUID::fromString),
-                            from = after, to = before,
-                        )
-                    }
-                },
-            )
+            Result.success(hearingWorkspace(tasks, sent.slug, { it.namesNoWorkspace() }) { if (from == null) readPages(sent) else Read(readPage(sent, from, PAGE_SIZE), 1) })
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (ended: SignInChangedException) {
@@ -380,7 +383,8 @@ class SearchRepository @Inject constructor(
                 request = null
                 asking = null
                 value = value.copy(loading = false, loadingMore = false)
-                val page = answer.getOrNull()
+                val read = answer.getOrNull()
+                val page = read?.page
                 if (page == null) {
                     fail(failureOf(error, refusal), isMore = from != null)
                     return@synchronized
@@ -390,6 +394,7 @@ class SearchRepository @Inject constructor(
                 val ids = shown.mapTo(mutableSetOf()) { it.id }
                 if (from == null) doubt.settle()
                 cursor = page.nextCursor
+                loaded = if (from == null) read.pages else loaded + read.pages
                 value = value.copy(
                     hits = shown + found.filterNot { it.id in ids },
                     approximate = if (from == null) page.approximate else value.approximate,
@@ -397,6 +402,43 @@ class SearchRepository @Inject constructor(
                 )
             }
         }
+    }
+
+    /** What came of a request, and how many pages of [PAGE_SIZE] it stands for. */
+    private class Read(val page: SearchMessages200Response, val pages: Int)
+
+    private suspend fun SignedIn.readPage(sent: Request, from: String?, size: Int): SearchMessages200Response {
+        val filters = sent.filters
+        val (after, before) = filters.apiInterval(ZoneId.systemDefault())
+        return api {
+            searchMessages(
+                sent.slug, sent.query, cursor = from, limit = "$size",
+                projectId = filters.projectId?.let(UUID::fromString),
+                channelIds = filters.channelId?.let { listOf(UUID.fromString(it)) },
+                authorId = filters.authorId?.let(UUID::fromString),
+                from = after, to = before,
+            )
+        }
+    }
+
+    /**
+     * The first [Request.pages] pages as one answer: nothing of them shows before all are in. They are asked for in the largest size the server takes,
+     * so that a long list stays within the limit of searches.
+     */
+    private suspend fun SignedIn.readPages(sent: Request): Read {
+        val total = sent.pages * PAGE_SIZE
+        var asked = minOf(total, LARGEST_PAGE)
+        var page = readPage(sent, null, asked)
+        val items = page.items.toMutableList()
+        val approximate = page.approximate
+        while (asked < total) {
+            val from = page.nextCursor ?: break
+            val size = minOf(total - asked, LARGEST_PAGE)
+            page = readPage(sent, from, size)
+            items += page.items
+            asked += size
+        }
+        return Read(SearchMessages200Response(approximate, items, page.nextCursor), (asked + PAGE_SIZE - 1) / PAGE_SIZE)
     }
 
     private fun failureOf(error: Throwable?, refusal: ProjectRefusal?): SearchFailure = when {
@@ -429,6 +471,9 @@ class SearchRepository @Inject constructor(
     companion object {
         /** Typing stays under the server's 10 searches in 5 seconds with this. */
         const val DEBOUNCE_MS = 800L
-        const val PAGE_SIZE = "20"
+        const val PAGE_SIZE = 20
+
+        /** `SEARCH_PAGE_LIMIT` of the server's contract. */
+        const val LARGEST_PAGE = 50
     }
 }

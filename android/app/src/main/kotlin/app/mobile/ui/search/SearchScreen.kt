@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -83,6 +85,7 @@ fun SearchRoute(onOpen: (OpenRequest) -> Unit, viewModel: SearchViewModel = view
     SearchScreen(
         state, viewModel.text, offer::nameOf,
         SearchActions(viewModel::type, viewModel::submit, { showsFilters = true }, viewModel::retry, viewModel::loadMore, onOpen),
+        viewModel.list,
     )
     val current = state ?: return
     if (!showsFilters) return
@@ -91,12 +94,18 @@ fun SearchRoute(onOpen: (OpenRequest) -> Unit, viewModel: SearchViewModel = view
         viewModel.showAuthors()
         onDispose { viewModel.hideAuthors() }
     }
-    SearchFiltersSheet(current.filters, offer, authors, viewModel::reloadAuthors, onApply = viewModel::applyFilters, onClose = { showsFilters = false })
+    SearchFiltersSheet(current.slug, current.filters, offer, authors, viewModel::reloadAuthors, onApply = viewModel::applyFilters, onClose = { showsFilters = false })
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SearchScreen(state: SearchState?, text: String, conversationName: (String) -> String?, actions: SearchActions) {
+internal fun SearchScreen(
+    state: SearchState?,
+    text: String,
+    conversationName: (String) -> String?,
+    actions: SearchActions,
+    list: LazyListState = rememberLazyListState(),
+) {
     val focus = LocalFocusManager.current
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TopAppBar(
@@ -128,7 +137,7 @@ internal fun SearchScreen(state: SearchState?, text: String, conversationName: (
         if (state == null) return@Column
         val hits = state.hits
         // Under the last row, so that the "New message" button never covers it.
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 96.dp)) {
             if (state.query.isEmpty()) {
                 item(key = "prompt") { Hint(stringResource(R.string.search_prompt)) }
                 return@LazyColumn

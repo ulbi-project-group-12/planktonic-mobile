@@ -14,8 +14,7 @@ import kotlinx.coroutines.flow.update
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** One project of a workspace, as the task picker and later project screens need it (UL-635). */
-/** [id] is what the message search asks by (UL-679). */
+/** One project of a workspace, as the task picker and later project screens need it (UL-635). [id] is what the message search asks by (UL-679). */
 data class Project(val key: String, val name: String, val canCreateChannel: Boolean, val id: String = "")
 
 /**

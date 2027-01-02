@@ -1,5 +1,6 @@
 package app.mobile.ui.search
 
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -69,6 +70,10 @@ class SearchViewModel @Inject constructor(
     var text by mutableStateOf("")
         private set
 
+    /** The place in the results: a jump to a message leaves the tab. */
+    var list by mutableStateOf(LazyListState())
+        private set
+
     val state: StateFlow<SearchState?> = combine(search.state, place) { state, place -> state.takeIf { it.slug == place?.slug && place != null } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
@@ -96,7 +101,10 @@ class SearchViewModel @Inject constructor(
             var last: Place? = null
             place.collect { now ->
                 // Of another workspace or account nothing stays in the field.
-                if (last != null && now != last) text = ""
+                if (last != null && now != last) {
+                    text = ""
+                    list = LazyListState()
+                }
                 if (now != null) last = now
                 search.openWorkspace(now?.slug)
             }
