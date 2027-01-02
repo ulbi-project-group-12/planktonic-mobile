@@ -342,6 +342,18 @@ class WorkspaceTransferTest {
         }
     }
 
+    /** The workspace is refused and open again while the request waits for its turn, and nobody here has heard of it. */
+    @Test
+    fun aTransferDoesNotLeaveAfterARefusal() = world { world ->
+        world.members.transfer(world.team, bob)
+        world.refuseElsewhere()
+        world.conversations.refresh("team")
+        runCurrent()
+        assertEquals(0, world.count("transfer"))
+        assertNull(world.state.busy)
+        assertNull(world.state.notice)
+    }
+
     /** What came while the first try was out is news: nothing was done. */
     @Test
     fun anEventDuringTheTryThatAskedForAProofIsNews() = world(isRecent = false) { world ->
@@ -388,6 +400,18 @@ class WorkspaceTransferTest {
         assertEquals(MemberProblem.FORBIDDEN, world.problem)
         assertEquals(1, world.count("people"))
         assertEquals(1, world.count("transfer"))
+    }
+
+    /** The dialog is open as long as the transfer is out or has a word: without both, and without the right, it would close. */
+    @Test
+    fun theWordIsThereBeforeTheTransferIsOver() = world { world ->
+        world.roles += mapOf("Me" to "MEMBER", "Ann" to "OWNER")
+        var isLost = false
+        world.members.state(world.team).onEach { if (it.viewerRole != WorkspaceRole.OWNER && it.busy == null && it.notice == null) isLost = true }
+            .launchIn(CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler)))
+        press(world)
+        assertEquals(MemberProblem.FORBIDDEN, world.problem)
+        assertFalse(isLost)
     }
 
     @Test

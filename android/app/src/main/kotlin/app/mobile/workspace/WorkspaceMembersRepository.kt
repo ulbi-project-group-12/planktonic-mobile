@@ -453,7 +453,7 @@ class WorkspaceMembersRepository @Inject constructor(
         val work = this
         val slug = one.place.slug
         val id = UUID.fromString(change.userId)
-        fun isWanted() = synchronized(lock) { one.transfer === mine && !one.isRefused && closed.workspaceRefusedAt(slug) <= bar }
+        fun isWanted() = synchronized(lock) { one.transfer === mine && closed.workspaceRefusedAt(slug) <= bar }
         // Null when the reader did not confirm, or has left it.
         val answer = attempt {
             reauthentication.confirmed(
