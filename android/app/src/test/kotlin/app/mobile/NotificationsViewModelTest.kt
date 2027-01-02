@@ -164,6 +164,19 @@ class NotificationsViewModelTest {
         assertEquals("mention hidden", told()!![0])
     }
 
+    /** A row of a deleted reply leads nowhere, and goes with the message that began the thread all the same. */
+    @Test
+    fun `a deleted reply goes with the root of its thread`() = notificationScreens { screens ->
+        add(ServerNotification(5, "general", root = idOf("the root"), isDeleted = true), ServerNotification(6, "general", root = idOf("another root"), isDeleted = true), screens = screens)
+        held += "notifications"
+        assertEquals(listOf("mention deleted", "mention deleted"), told()!!.take(2))
+        messages.noteMissing("${idOf("the root")}".uppercase(), signIn)
+        now()
+        assertEquals(listOf("mention deleted", "mention hidden"), told()!!.take(2))
+        screens.tap(6)
+        assertTrue("it leads nowhere", screens.opened.isEmpty())
+    }
+
     @Test
     fun `a message deleted meanwhile is told as that`() = notificationScreens { screens ->
         notifications.all[0] = notifications.all[0].copy(isDeleted = true)

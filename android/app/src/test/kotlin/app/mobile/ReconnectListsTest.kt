@@ -403,6 +403,29 @@ class ReconnectListsTest {
         assertTrue(!keys().isNullOrEmpty() && !mine!!.loading)
     }
 
+    /** The connect comes before the job of the read has had a thread: nothing of that job ever runs. */
+    @Test
+    fun `a read that a connect meets before it began is made by the next`() = reconnectWorld { _ ->
+        for ((name, read, rows) in listOf<Triple<String, () -> Unit, () -> List<Any>?>>(
+            Triple("mine", { tasks.readMine("team") }, { mine?.items }),
+            Triple("tasks WEB", { tasks.readList("team", "WEB") }, { tasks.current(signIn, "team").lists["WEB"]?.items }),
+        )) {
+            disconnect()
+            read()
+            connect()
+            later(60_000)
+            assertTrue("$name after the connect", !rows().isNullOrEmpty())
+            val asked = count(name)
+            read()
+            later(1)
+            assertEquals("$name when it is asked for again", asked + 1, count(name))
+            disconnect()
+            connect()
+            later(60_000)
+            assertTrue("$name after one more connect", !rows().isNullOrEmpty())
+        }
+    }
+
     @Test
     fun `a read of before the connect that fails late takes nothing`() = reconnectWorld { lists ->
         held += listOf("tasks WEB", "mine")
@@ -878,9 +901,20 @@ class ReconnectListsTest {
         val lost = mutableMapOf<String, Long?>()
         var connecting: Job? = null
         var isUp = true
-        fun goLive() {
+        fun readAll() {
+            tasks.readMine("team")
+            tasks.readList("team", "WEB")
+            mentioned.openList("team")
+            lists.screens.model.reload()
+            scope.launch { runCatching { conversations.refresh("team") } }
+            lists.members.load()
+        }
+
+        /** [meetsReads]: every list is asked for just before it, and none of those jobs has begun when it comes. */
+        fun goLive(meetsReads: Boolean = false) {
             isUp = true
             connecting = scope.launch {
+                if (meetsReads) readAll()
                 sync.onState(ConnectionState.SYNCING)
                 lost.keys.toList().forEach { name -> if (lost[name] == null) lost[name] = time() + LIMIT }
                 runCatching { sync.onConnected() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
@@ -911,7 +945,7 @@ class ReconnectListsTest {
             val step = random.nextInt(18)
             log += "${time()} step $step up=$isUp lost=$lost trouble=${trouble != null} held=$held"
             when (step) {
-                0, 1, 2 -> if (isUp) goOff() else goLive()
+                0, 1, 2 -> if (isUp) goOff() else goLive(meetsReads = random.nextInt(3) == 0)
                 3, 4 -> if (!isUp) {
                     val name = listOf("general", "backend").random(random)
                     if (name !in lost) {
@@ -924,7 +958,7 @@ class ReconnectListsTest {
                 8, 9 -> fail(lists.reads.values.random(random), kinds.values.random(random)())
                 10 -> held += (lists.reads.values + catchUp).random(random)
                 11, 12 -> held.randomOrNull(random)?.let(::release)
-                13 -> { tasks.readMine("team"); mentioned.openList("team"); lists.screens.model.reload(); readChats(); lists.members.load() }
+                13 -> { readAll(); now() }
                 14 -> if (isUp) { hearTask("CORE-1"); comes(10 + it, "bob") }
                 15 -> if (isUp) change(3) { old -> old.copy(text = "bob ${it}x 3") }
                 else -> Unit

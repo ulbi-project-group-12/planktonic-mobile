@@ -1091,7 +1091,6 @@ class WorkspaceTaskStore internal constructor(
     }
 
     private fun start(read: TaskRead): Job? {
-        var job: Job? = null
         val created = synchronized(lock) {
             if (retired) return null
             reading[read]?.let {
@@ -1100,30 +1099,28 @@ class WorkspaceTaskStore internal constructor(
             }
             rests.remove(read)?.cancel()
             val launched = scope.launch(start = CoroutineStart.LAZY) {
-                try {
-                    do {
-                        synchronized(lock) {
-                            wanted.remove(read)
-                            askedIn.remove(read)
-                            waits.remove(read)
-                        }
-                        perform(read)
-                        // A connect may have cancelled it just now: what is wanted then is for the next job.
-                        coroutineContext.ensureActive()
-                        // In one step: whoever comes before it gets this job and one more read, whoever comes after a new job.
-                        val isDone = synchronized(lock) { (read !in wanted || restLocked(read)).also { if (it) endLocked(read) } }
-                    } while (!isDone)
-                } finally {
-                    // Only a job that was cancelled is still there.
-                    val restart = synchronized(lock) {
-                        val isLeft = reading[read] === job
-                        if (isLeft) endLocked(read)
-                        isLeft && read in wanted && !retired
+                do {
+                    synchronized(lock) {
+                        wanted.remove(read)
+                        askedIn.remove(read)
+                        waits.remove(read)
                     }
-                    if (restart) start(read)
-                }
+                    perform(read)
+                    // A connect may have cancelled it just now: what is wanted then is for the next job.
+                    coroutineContext.ensureActive()
+                    // In one step: whoever comes before it gets this job and one more read, whoever comes after a new job.
+                    val isDone = synchronized(lock) { (read !in wanted || restLocked(read)).also { if (it) endLocked(read) } }
+                } while (!isDone)
             }
-            job = launched
+            launched.invokeOnCompletion {
+                // Only a job that was cancelled is still there. One that never began ends in [connected], under its lock; [scope] starts the next one elsewhere.
+                val restart = synchronized(lock) {
+                    val isLeft = reading[read] === launched
+                    if (isLeft) endLocked(read)
+                    isLeft && read in wanted && !retired
+                }
+                if (restart) start(read)
+            }
             reading[read] = launched
             launched
         }

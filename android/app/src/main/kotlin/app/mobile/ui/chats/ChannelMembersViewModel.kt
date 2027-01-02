@@ -107,6 +107,9 @@ class ChannelMembersViewModel @Inject constructor(
     /** A connect made an answer worthless, or came, during [rest]: the lists are read at its end. */
     private var isOwed = false
 
+    /** The one that the end of a [rest] began. */
+    private var owedRead: Job? = null
+
     /** A change without an answer, until a read tells what became of it. */
     private var doubt: MemberTarget? = null
 
@@ -170,8 +173,10 @@ class ChannelMembersViewModel @Inject constructor(
         watchJob?.cancel()
         watchJob = viewModelScope.launch {
             conversations.storedLists.filter { channelId in it }.conflate().collect {
+                owedRead = null
                 while (rest?.isActive == true) rest?.join()
-                read(isAsked = false)?.join()
+                // One after the same pause is for this list too.
+                (owedRead ?: read(isAsked = false))?.join()
                 delay(PAUSE_MS)
             }
         }
@@ -344,7 +349,7 @@ class ChannelMembersViewModel @Inject constructor(
         rest = waitMs?.let {
             viewModelScope.launch {
                 delay(it)
-                if (isOwed && watchJob != null) read(isAsked = false)
+                if (isOwed && watchJob != null) owedRead = read(isAsked = false)
             }
         }
         // Refused and open again meanwhile, or a connect came: the answer is of before, and nothing else reads while a change is out.

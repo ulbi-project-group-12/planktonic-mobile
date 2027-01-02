@@ -207,7 +207,7 @@ class NotificationCenter @Inject constructor(
         if (row.shown.taskKey?.let { row.askedAt <= plaques.lostAt(place.slug, it) } == true) return true
         val target = row.shown.target as? NotificationTarget.Message
         // A mention in a thread goes with the message that began it.
-        if (listOfNotNull(row.shown.messageId, target?.messageId).any { row.askedAt <= plaques.missingAt(it) }) return true
+        if (listOfNotNull(row.shown.messageId, row.shown.rootId).any { row.askedAt <= plaques.missingAt(it) }) return true
         if (target?.isThread == false && row.askedAt <= (deletions[target.messageId] ?: 0)) return true
         if (closed.isOutdated(place.slug, row.ledgerAt)) return true
         if (place.channelId != null && row.askedAt <= plaques.refusedAt(place.channelId)) return true

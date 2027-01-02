@@ -215,6 +215,35 @@ class ChannelMembersTest {
         viewModel.stop()
     }
 
+    /** A connect and a stored list both came during the pause: one read at its end is for both, and is not cut off for another. */
+    @Test
+    fun theEndOfARestReadsOnceForAConnectAndAList() = runTest {
+        start()
+        // The list that the screen started with has had its pause.
+        advanceTimeBy(ChannelMembersViewModel.PAUSE_MS + 1)
+        api.roster = { throw httpError(429, """{"retryAfterMs":30000}""") }
+        viewModel.load()
+        runCurrent()
+        conversations.refresh("team")
+        conversations.connected(backgroundScope, "team")
+        runCurrent()
+        var asked = 0
+        val gate = CompletableDeferred<Unit>()
+        api.roster = { asked++; gate.await(); answer() }
+        advanceTimeBy(30_001)
+        runCurrent()
+        assertEquals(1, asked)
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("Ada", "Alan"), names)
+        // The next list is read as ever.
+        advanceTimeBy(ChannelMembersViewModel.PAUSE_MS + 1)
+        conversations.refresh("team")
+        runCurrent()
+        assertEquals(2, asked)
+        viewModel.stop()
+    }
+
     /** A press goes at once, and what it asks for is not asked again when the server's time is over. Nor is anything for a screen that is left. */
     @Test
     fun aPressDuringTheRestReadsOnceForAll() {
