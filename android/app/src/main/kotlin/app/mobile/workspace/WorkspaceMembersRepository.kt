@@ -1,7 +1,9 @@
 package app.mobile.workspace
 
 import app.mobile.api.apis.WorkspaceApi
+import app.mobile.api.apis.WorkspaceOwnershipApi
 import app.mobile.api.models.InviteCreateRequest
+import app.mobile.auth.Reauthentication
 import app.mobile.auth.SINGLE_SHOT_TIMEOUT_MS
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SignInChangedException
@@ -19,6 +21,7 @@ import app.mobile.tasks.Place
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.hearingWorkspace
 import app.mobile.tasks.namesNoWorkspace
+import java.net.SocketTimeoutException
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -44,6 +47,9 @@ sealed interface MemberChange {
 
     data class SetRole(override val userId: String, override val name: String, val role: WorkspaceRole) : MemberChange
     data class Remove(override val userId: String, override val name: String) : MemberChange
+
+    /** The workspace is handed over to them (UL-1019). */
+    data class Transfer(override val userId: String, override val name: String) : MemberChange
 }
 
 enum class MemberProblem {
@@ -59,6 +65,9 @@ enum class MemberProblem {
     /** It may have been done: no answer came. */
     UNKNOWN,
     OFFLINE,
+
+    /** The server still asks who the reader is, right after they confirmed it. */
+    NOT_CONFIRMED,
     RATE_LIMITED,
     FAILED,
 }
@@ -79,6 +88,8 @@ data class WorkspaceMembersState(
     /** Out now. One at a time. */
     val busy: MemberChange? = null,
     val notice: MemberNotice? = null,
+    /** Done, and the reader is an admin now. */
+    val handedOver: MemberChange.Transfer? = null,
     /** The time of a 429 to a change runs. */
     val isResting: Boolean = false,
 ) {
@@ -92,6 +103,9 @@ data class WorkspaceMembersState(
  * reader's role come from one read, and only from one that was asked for after the last connect, the last refusal and the last answer to a change: each of
  * them replaces the read that is out. What a change is refused with is followed by one read, whatever that one says.
  *
+ * A transfer of the workspace may be asked to confirm who the reader is ([reauthentication]). It goes on only while the reader is at it: closing its dialog
+ * ([endTransfer]), leaving the screen or the workspace ([leaveTransfers]), a refusal of the workspace and a sign-out end it, and nothing more is sent.
+ *
  * A refusal of the workspace goes the way of all ([hearingWorkspace]), and comes back from there ([ClosedChannels.workspaces]). Only a list of the chats
  * opens it again; the people are read once then. After a connect the rows go by [UnconfirmedRows].
  */
@@ -100,6 +114,9 @@ class WorkspaceMembersRepository @Inject constructor(
     private val api: SessionApi<WorkspaceApi>,
     /** Never repeated by the network stack: "never left" has to mean it. */
     @param:SingleShot private val changeApi: SessionApi<WorkspaceApi>,
+    @param:SingleShot private val ownershipApi: SessionApi<WorkspaceOwnershipApi>,
+    /** Of the transfer; its screen shows `ReauthDialog`. */
+    val reauthentication: Reauthentication,
     private val signIns: SignIns,
     @param:ApplicationScope private val scope: CoroutineScope,
     private val tasks: TaskRepository,
@@ -128,6 +145,16 @@ class WorkspaceMembersRepository @Inject constructor(
         /** People whose removal was sent, and the answer lost. */
         val lostRemovals = mutableSetOf<String>()
 
+        /** The transfer that the reader is at. */
+        var transfer: Transferring? = null
+
+        /** The server has the transfer, and its answer brings a read: an event that comes meanwhile is most likely of the transfer itself, and waits for it. */
+        var isTransferOut = false
+        var wasToldMeanwhile = false
+
+        /** Runs while the event of a transfer that is done may still come. */
+        var echo: Job? = null
+
         val doubt = UnconfirmedRows { isDue -> synchronized(lock) { if (isDue()) dropRows() } }
 
         val isRefused: Boolean get() = closed.isRefusedWorkspace(place.slug)
@@ -135,6 +162,9 @@ class WorkspaceMembersRepository @Inject constructor(
 
         fun dropRows() = state.update { it.copy(people = null, viewerRole = null, isPulled = false) }
     }
+
+    /** One press. */
+    private class Transferring
 
     private val kept = mutableMapOf<Place, Kept>()
     private var isLive = false
@@ -158,7 +188,8 @@ class WorkspaceMembersRepository @Inject constructor(
             endRead(one)
             one.doubt.settle()
             one.dropRows()
-            one.state.update { it.copy(notice = null, failure = MembersFailure.WORKSPACE_GONE) }
+            one.state.update { it.copy(notice = null, handedOver = null, failure = MembersFailure.WORKSPACE_GONE) }
+            stop(one)
         }
         if (!one.isShut || one.isRefused) return
         one.isShut = false
@@ -174,7 +205,7 @@ class WorkspaceMembersRepository @Inject constructor(
 
     /** The screen is opened anew: what an earlier visit was told is over. */
     fun start(place: Place): Unit = synchronized(lock) {
-        keptOf(place).state.update { it.copy(notice = null) }
+        keptOf(place).state.update { it.copy(notice = null, handedOver = null) }
     }
 
     /** The list came on screen; it is read, whatever is here. */
@@ -222,6 +253,7 @@ class WorkspaceMembersRepository @Inject constructor(
     fun connected(): Unit = synchronized(lock) {
         isLive = true
         for (one in kept.values.toList()) {
+            one.echo?.cancel()
             if (one.doubt.connected(scope, hasRows = one.state.value.people != null, isShown = one.screens > 0)) one.dropRows()
             read(one, isNew = true)
         }
@@ -231,10 +263,20 @@ class WorkspaceMembersRepository @Inject constructor(
 
     /** An event says that the reader's own role in the workspace changed. Nothing can be changed until it is known. */
     fun changed(slug: String): Unit = synchronized(lock) {
-        for (one in kept.values.toList()) if (one.place.slug == slug) {
-            one.state.update { it.copy(viewerRole = null) }
-            read(one, isNew = true)
+        for (one in kept.values.toList()) if (one.place.slug == slug) when {
+            one.isTransferOut -> one.wasToldMeanwhile = true
+            // What the transfer did to the reader's role is here already: the controls stay as they are. It is read all the same, as this may be another change.
+            one.echo?.isActive == true && one.screens > 0 -> {
+                one.echo?.cancel()
+                read(one, isNew = true)
+            }
+            else -> loseRight(one)
         }
+    }
+
+    private fun loseRight(one: Kept) {
+        one.state.update { it.copy(viewerRole = null) }
+        read(one, isNew = true)
     }
 
     // Reading
@@ -288,7 +330,11 @@ class WorkspaceMembersRepository @Inject constructor(
     private fun take(one: Kept, answer: Answer) {
         one.doubt.settle()
         one.state.update { now ->
-            now.copy(people = answer.people, viewerRole = answer.viewerRole, failure = null, notice = now.notice?.takeUnless { isMet(it, answer.people) })
+            val notice = now.notice?.takeUnless { isMet(it, answer.people) }
+            // Also when the answer to it was lost. Not any more once the list says otherwise.
+            val handedOver = now.handedOver ?: now.notice?.takeIf { notice == null }?.change as? MemberChange.Transfer
+            val isTrue = answer.viewerRole == WorkspaceRole.ADMIN && answer.people.any { it.userId == handedOver?.userId && it.role == WorkspaceRole.OWNER }
+            now.copy(people = answer.people, viewerRole = answer.viewerRole, failure = null, notice = notice, handedOver = handedOver.takeIf { isTrue })
         }
     }
 
@@ -299,6 +345,7 @@ class WorkspaceMembersRepository @Inject constructor(
         return when (val change = notice.change) {
             is MemberChange.SetRole -> person?.role == change.role
             is MemberChange.Remove -> person == null
+            is MemberChange.Transfer -> person?.role == WorkspaceRole.OWNER
         }
     }
 
@@ -327,6 +374,27 @@ class WorkspaceMembersRepository @Inject constructor(
         MemberChange.Remove(person.userId, person.name).takeIf { canRemove(viewer, person.role) }
     }
 
+    /** Hands the workspace over. Safe to repeat after a lost answer: the server does nothing when it is done already, and says so. */
+    fun transfer(place: Place, userId: String): Unit = change(place, userId) { viewer, person ->
+        MemberChange.Transfer(person.userId, person.name).takeIf { canTransfer(viewer, person.role) }
+    }
+
+    /** The dialog of a transfer opens or closes. What is with the server already goes on, and its answer is told in the list. */
+    fun endTransfer(place: Place): Unit = synchronized(lock) {
+        val one = kept[place] ?: return
+        stop(one)
+        one.state.update { now -> now.copy(notice = now.notice?.takeUnless { it.change is MemberChange.Transfer }) }
+    }
+
+    /** The screen is gone, or is of another workspace. */
+    fun leaveTransfers(): Unit = synchronized(lock) { kept.values.forEach(::stop) }
+
+    private fun stop(one: Kept) {
+        if (one.transfer == null) return
+        one.transfer = null
+        reauthentication.cancel()
+    }
+
     private fun change(place: Place, userId: String, changeOf: (viewer: WorkspaceRole?, WorkspaceMember) -> MemberChange?): Unit = synchronized(lock) {
         val one = kept[place]?.takeIf { it.isCurrent } ?: return
         checkWorkspace(one)
@@ -335,9 +403,14 @@ class WorkspaceMembersRepository @Inject constructor(
         if (!now.canChange || self == null || self.equals(userId, ignoreCase = true)) return
         // The right as it is now, and not as it was when the menu or the question opened.
         val change = now.people?.firstOrNull { it.userId == userId }?.let { changeOf(now.viewerRole, it) } ?: return
-        one.state.update { it.copy(busy = change, notice = null) }
+        one.state.update { it.copy(busy = change, notice = null, handedOver = null) }
         val bar = one.bar
-        scope.launch { send(one, change, bar) }
+        if (change is MemberChange.Transfer) {
+            val mine = Transferring().also { one.transfer = it }
+            scope.launch { handOver(one, change, bar, mine) }
+        } else {
+            scope.launch { send(one, change, bar) }
+        }
     }
 
     /** [bar]: the newest refusal of the workspace at the press. */
@@ -357,6 +430,7 @@ class WorkspaceMembersRepository @Inject constructor(
                                 changeApi { workspaceRemoveMember(slug, id) }
                                 null
                             }
+                            is MemberChange.Transfer -> error("sent by handOver")
                         }
                     }
                 }
@@ -374,10 +448,89 @@ class WorkspaceMembersRepository @Inject constructor(
         }
     }
 
+    /** As [send], and once more after the reader confirmed who they are. [mine]: the press that this is for. */
+    private suspend fun handOver(one: Kept, change: MemberChange.Transfer, bar: Long, mine: Transferring) = signIns.boundOr(Unit, one.place.signIn) {
+        val work = this
+        val slug = one.place.slug
+        val id = UUID.fromString(change.userId)
+        fun isWanted() = synchronized(lock) { one.transfer === mine && !one.isRefused && closed.workspaceRefusedAt(slug) <= bar }
+        // Null when the reader did not confirm, or has left it.
+        val answer = attempt {
+            reauthentication.confirmed(
+                work,
+                wanted = {
+                    synchronized(lock) {
+                        checkWorkspace(one)
+                        // Nothing was done, so this was news.
+                        if (endOut(one)) loseRight(one)
+                        isWanted()
+                    }
+                },
+            ) {
+                synchronized(lock) { one.isTransferOut = true }
+                // The time is the request's, and not the reader's at the question.
+                withTimeoutOrNull(SINGLE_SHOT_TIMEOUT_MS) {
+                    hearingWorkspace(tasks, slug, { it.namesNoWorkspace() }) {
+                        leaving({ isWanted() }) { ownershipApi { workspaceTransferOwnership(slug, id) } }
+                    }
+                } ?: throw SocketTimeoutException("no answer to the transfer in time")
+            }
+        }
+        val refusal = answer.exceptionOrNull()?.let(::ProjectRefusal)
+        write {
+            synchronized(lock) {
+                checkWorkspace(one)
+                if (one.transfer === mine) one.transfer = null
+                val wasTold = endOut(one)
+                val role = answer.getOrNull()?.role
+                when {
+                    // As in [send].
+                    one.bar > bar -> read(one, isNew = true)
+                    role != null -> handedOver(one, change, role, wasTold)
+                    refusal == null || refusal.wasHeld -> if (wasTold) loseRight(one)
+                    else -> {
+                        if (wasTold) one.state.update { it.copy(viewerRole = null) }
+                        if (!refused(one, change, refusal) && wasTold) read(one, isNew = true)
+                    }
+                }
+                // Last: until there is a word for it, this is what keeps the dialog open.
+                one.state.update { it.copy(busy = null) }
+            }
+        }
+    }
+
+    /** Whether an event waited for the answer. */
+    private fun endOut(one: Kept): Boolean {
+        one.isTransferOut = false
+        return one.wasToldMeanwhile.also { one.wasToldMeanwhile = false }
+    }
+
+    /** The server said it: [role] is the new owner's, and whoever gets this answer is an admin from then on, also when it was done before. */
+    private fun handedOver(one: Kept, change: MemberChange.Transfer, role: String, wasTold: Boolean) {
+        val self = signIns.user.value
+        one.state.update { now ->
+            now.copy(
+                people = now.people?.map {
+                    when {
+                        it.userId == change.userId -> it.copy(role = WorkspaceRole.of(role))
+                        it.userId.equals(self, ignoreCase = true) -> it.copy(role = WorkspaceRole.ADMIN)
+                        else -> it
+                    }
+                },
+                viewerRole = WorkspaceRole.ADMIN,
+                handedOver = change,
+            )
+        }
+        one.echo?.cancel()
+        one.echo = if (wasTold) null else scope.launch { delay(ECHO_MS) }
+        read(one, isNew = true)
+    }
+
     private fun done(one: Kept, change: MemberChange, role: String?) {
         when (change) {
             is MemberChange.SetRole -> one.state.update { now -> now.copy(people = now.people?.map { if (it.userId == change.userId) it.copy(role = role?.let(WorkspaceRole::of)) else it }) }
             is MemberChange.Remove -> dropPerson(one, change.userId)
+            is MemberChange.Transfer -> Unit
         }
         // What was asked for before this may not have it.
         if (one.reading != null || one.isWanted) read(one, isNew = true)
@@ -387,8 +540,8 @@ class WorkspaceMembersRepository @Inject constructor(
         one.state.update { now -> now.copy(people = now.people?.filterNot { it.userId == userId }) }
     }
 
-    /** [refusal] is null without an answer. One read follows where the list may be wrong, and never another by itself. */
-    private fun refused(one: Kept, change: MemberChange, refusal: ProjectRefusal?) {
+    /** [refusal] is null without an answer. One read follows where the list may be wrong (then true), and never another by itself. */
+    private fun refused(one: Kept, change: MemberChange, refusal: ProjectRefusal?): Boolean {
         fun tell(problem: MemberProblem) = one.state.update { it.copy(notice = MemberNotice(change, problem)) }
         when {
             refusal == null || refusal.mayHaveLanded -> {
@@ -411,14 +564,16 @@ class WorkspaceMembersRepository @Inject constructor(
                     when {
                         refusal.neverLeft && !refusal.wasHeld -> MemberProblem.OFFLINE
                         refusal.waitMs != null -> MemberProblem.RATE_LIMITED
+                        refusal.status == 403 && refusal.code == Reauthentication.REQUIRED -> MemberProblem.NOT_CONFIRMED
                         else -> MemberProblem.FAILED
                     },
                 )
                 refusal.waitMs?.let { rest(one, it) }
-                return
+                return false
             }
         }
         read(one, isNew = true)
+        return true
     }
 
     private fun rest(one: Kept, waitMs: Long) {
@@ -433,10 +588,12 @@ class WorkspaceMembersRepository @Inject constructor(
         for (one in kept.values) {
             endRead(one)
             one.rest?.cancel()
+            one.echo?.cancel()
             one.doubt.settle()
             one.state.value = WorkspaceMembersState()
         }
         kept.clear()
+        reauthentication.reset()
     }
 
     private fun wireOf(role: WorkspaceRole) = if (role == WorkspaceRole.ADMIN) InviteCreateRequest.Role.ADMIN else InviteCreateRequest.Role.MEMBER
@@ -450,5 +607,10 @@ class WorkspaceMembersRepository @Inject constructor(
         throw ended
     } catch (error: Exception) {
         Result.failure(error)
+    }
+
+    private companion object {
+        /** The event of a transfer comes about when its answer does. */
+        const val ECHO_MS = 10_000L
     }
 }

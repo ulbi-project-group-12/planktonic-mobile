@@ -9,6 +9,7 @@ import app.mobile.workspace.WorkspaceRole.OWNER
 import app.mobile.workspace.actionsFor
 import app.mobile.workspace.canChangeRole
 import app.mobile.workspace.canRemove
+import app.mobile.workspace.canTransfer
 import app.mobile.workspace.inOrder
 import java.util.Locale
 import org.junit.Assert.assertEquals
@@ -32,12 +33,18 @@ class WorkspaceMemberRightsTest {
     }
 
     @Test
+    fun onlyTheOwnerHandsTheWorkspaceOver() {
+        val allowed = buildSet { for (viewer in all) for (target in all) if (canTransfer(viewer, target)) add(viewer to target) }
+        assertEquals(setOf(OWNER to ADMIN, OWNER to MEMBER), allowed)
+    }
+
+    @Test
     fun theMenuHasWhatIsAllowed() {
         fun menu(viewer: WorkspaceRole?, target: WorkspaceRole?, viewerId: String? = "me", targetId: String = "ann") =
             actionsFor(viewerId, viewer, WorkspaceMember(targetId, "Ann", target))
         val roles = { role: WorkspaceRole -> listOf(MemberAction.SetRole(ADMIN, role == ADMIN), MemberAction.SetRole(MEMBER, role == MEMBER)) }
-        assertEquals(listOf(MemberAction.Message) + roles(MEMBER) + MemberAction.Remove, menu(OWNER, MEMBER))
-        assertEquals(listOf(MemberAction.Message) + roles(ADMIN) + MemberAction.Remove, menu(OWNER, ADMIN))
+        assertEquals(listOf(MemberAction.Message) + roles(MEMBER) + MemberAction.Transfer + MemberAction.Remove, menu(OWNER, MEMBER))
+        assertEquals(listOf(MemberAction.Message) + roles(ADMIN) + MemberAction.Transfer + MemberAction.Remove, menu(OWNER, ADMIN))
         assertEquals(listOf(MemberAction.Message, MemberAction.Remove), menu(ADMIN, MEMBER))
         for ((viewer, target) in listOf(ADMIN to ADMIN, ADMIN to OWNER, MEMBER to MEMBER, MEMBER to OWNER, null to MEMBER, OWNER to null, ADMIN to null)) {
             assertEquals("$viewer $target", listOf(MemberAction.Message), menu(viewer, target))

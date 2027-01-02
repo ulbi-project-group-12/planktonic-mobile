@@ -2,6 +2,7 @@ package app.mobile.di
 
 import app.mobile.api.apis.InviteApi
 import app.mobile.api.apis.WorkspaceApi
+import app.mobile.api.apis.WorkspaceOwnershipApi
 import app.mobile.auth.SessionApi
 import app.mobile.auth.SessionRetrofit
 import app.mobile.auth.SignOutHook
@@ -31,6 +32,10 @@ object WorkspaceProvidersModule {
     @Provides
     @SingleShot
     fun singleShotWorkspaceApi(@SingleShot retrofit: SessionRetrofit): SessionApi<WorkspaceApi> = retrofit.create(WorkspaceApi::class.java)
+
+    @Provides
+    @SingleShot
+    fun singleShotWorkspaceOwnershipApi(@SingleShot retrofit: SessionRetrofit): SessionApi<WorkspaceOwnershipApi> = retrofit.create(WorkspaceOwnershipApi::class.java)
 
     @Provides
     fun inviteApi(retrofit: SessionRetrofit): SessionApi<InviteApi> = retrofit.create(InviteApi::class.java)

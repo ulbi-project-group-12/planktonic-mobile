@@ -1106,4 +1106,15 @@
     <string name="members_left">This person is no longer a member of the workspace.</string>
     <string name="members_role_unknown">No answer from the server: the role may have changed (%1$s). Check the list before you try again.</string>
     <string name="members_remove_unknown">No answer from the server: the member may have been removed (%1$s). Check the list before you try again.</string>
+    <string name="members_transfer">Transfer the workspace…</string>
+    <string name="members_transfer_title">Transfer the workspace</string>
+    <string name="members_transfer_body">%1$s will become the owner. You will stay in the workspace as an admin.</string>
+    <string name="members_transfer_warning">Only the new owner can give the workspace back.</string>
+    <string name="members_transfer_confirm">Transfer</string>
+    <string name="members_transfer_pending">Transferring…</string>
+    <string name="members_transfer_failed">The workspace was not transferred. %1$s</string>
+    <string name="members_transfer_forbidden">Only the owner can transfer the workspace, and you are not the owner now.</string>
+    <string name="members_transfer_changed">Someone has just changed this member’s role. Check it and try again.</string>
+    <string name="members_transfer_unknown">No answer from the server: the workspace may already have a new owner. Check your connection and try again: if it has already been transferred, nothing will change.</string>
+    <string name="members_transfer_done">%1$s is now the owner. You are an admin.</string>
 </resources>
