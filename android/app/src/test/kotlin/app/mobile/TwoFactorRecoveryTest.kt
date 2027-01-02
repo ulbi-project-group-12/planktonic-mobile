@@ -13,6 +13,7 @@ import app.mobile.config.AppConfiguration
 import app.mobile.config.AppEnvironment
 import app.mobile.data.Clock
 import app.mobile.di.AppModule
+import app.mobile.auth.PasskeyOutcome
 import app.mobile.ui.auth.FormState
 import app.mobile.ui.auth.PasswordResetViewModel
 import app.mobile.ui.auth.RecoverySent
@@ -223,22 +224,217 @@ class TwoFactorRecoveryTest {
         assertFalse(viewModel.twoFactorPending.value)
     }
 
-    @Test
-    fun aFailureStaysOnTheScreenUntilItIsLeftAndMayBeRetried() = runTest {
-        twoFactor.recoveryAnswer = { throw IOException("offline") }
-        reachRecovery()
+    private val mailDown = """{"code":"service.unavailable"}"""
+
+    private fun ask() {
         viewModel.requestRecovery()
-        advanceUntilIdle()
-        assertEquals(RecoveryState(open = true, form = FormState(result = AuthResult.RecoveryUnconfirmed)), viewModel.recovery.value)
+    }
+
+    private fun warned(result: AuthResult = AuthResult.RecoveryMailUnavailable) {
+        twoFactor.recoveryAnswer = {
+            if (result == AuthResult.RecoveryUnconfirmed) throw IOException("offline")
+            throw httpError(503, mailDown)
+        }
+        reachRecovery()
+        ask()
+        assertEquals(RecoveryState(open = true, warning = result), viewModel.recovery.value)
+    }
+
+    @Test
+    fun aRefusalGoesWithTheScreenAndMayBeRetried() = runTest {
+        twoFactor.recoveryAnswer = { throw httpError(400, """{"code":"validation.failed"}""") }
+        reachRecovery()
+        ask()
+        assertEquals(RecoveryState(open = true, form = FormState(result = AuthResult.RecoveryFailed)), viewModel.recovery.value)
         assertNull("the code entry shows nothing of it", viewModel.form.value.result)
 
         viewModel.closeRecovery()
         viewModel.openRecovery()
         assertEquals(RecoveryState(open = true), viewModel.recovery.value)
         twoFactor.recoveryAnswer = { "2026-12-24T10:00:00Z" }
-        viewModel.requestRecovery()
-        advanceUntilIdle()
+        ask()
         assertEquals(RecoverySent(executeAt), viewModel.recovery.value.sent)
+    }
+
+    @Test
+    fun theWarningOutlivesTheWayBackAndTheCodeEntry() = runTest {
+        for (result in listOf(AuthResult.RecoveryUnconfirmed, AuthResult.RecoveryMailUnavailable)) {
+            warned(result)
+            assertNull("the code entry shows nothing of it", viewModel.form.value.result)
+            viewModel.closeRecovery()
+            assertEquals("$result", RecoveryState(warning = result), viewModel.recovery.value)
+            twoFactor.answer = { throw httpError(401, """{"code":"auth.two_factor_invalid"}""") }
+            viewModel.completeTwoFactor("123456")
+            viewModel.openRecovery()
+            assertEquals("$result", RecoveryState(open = true, warning = result), viewModel.recovery.value)
+            viewModel.cancelTwoFactor()
+        }
+    }
+
+    @Test
+    fun aLate503AfterTheWayBackShowsWhenRecoveryIsOpenedAgain() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        twoFactor.recoveryAnswer = {
+            gate.await()
+            throw httpError(503, mailDown)
+        }
+        reachRecovery()
+        ask()
+        viewModel.closeRecovery()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertNull("the code entry is not disturbed", viewModel.form.value.result)
+
+        viewModel.openRecovery()
+        assertEquals(RecoveryState(open = true, warning = AuthResult.RecoveryMailUnavailable), viewModel.recovery.value)
+    }
+
+    @Test
+    fun theNextRequestKeepsTheWarningWhileItIsOut() = runTest {
+        warned()
+        val gate = CompletableDeferred<String>()
+        twoFactor.recoveryAnswer = { gate.await() }
+        ask()
+        val out = RecoveryState(open = true, form = FormState(busy = true), warning = AuthResult.RecoveryMailUnavailable)
+        assertEquals("the warning alone does not hold the request", 2, twoFactor.recoveryTickets.size)
+        assertEquals(out, viewModel.recovery.value)
+        viewModel.closeRecovery()
+        assertEquals(out.copy(open = false), viewModel.recovery.value)
+    }
+
+    @Test
+    fun aLaterRefusalOrWaitDoesNotReplaceTheWarning() = runTest {
+        warned()
+        val warning = AuthResult.RecoveryMailUnavailable
+        twoFactor.recoveryAnswer = { throw httpError(409, """{"code":"auth.two_factor_recovery_unavailable"}""") }
+        ask()
+        assertEquals(
+            RecoveryState(open = true, form = FormState(result = AuthResult.RecoveryUnavailable), warning = warning),
+            viewModel.recovery.value,
+        )
+        viewModel.closeRecovery()
+        assertEquals(RecoveryState(warning = warning), viewModel.recovery.value)
+        viewModel.openRecovery()
+
+        twoFactor.recoveryAnswer = { throw httpError(429, """{"code":"x","retryAfterSeconds":20}""") }
+        ask()
+        val limited = RecoveryState(
+            open = true, form = FormState(result = AuthResult.RateLimited(20)), retryAt = elapsed + 20_000, warning = warning,
+        )
+        assertEquals(limited, viewModel.recovery.value)
+        viewModel.closeRecovery()
+        viewModel.openRecovery()
+        assertEquals(limited, viewModel.recovery.value)
+
+        // A newer possibly sent letter is the newer word.
+        elapsed += 20_000
+        twoFactor.recoveryAnswer = { throw IOException("offline") }
+        ask()
+        assertEquals(RecoveryState(open = true, warning = AuthResult.RecoveryUnconfirmed), viewModel.recovery.value)
+    }
+
+    @Test
+    fun aConfirmedLetterClearsTheWarning() = runTest {
+        for (left in listOf(false, true)) {
+            warned()
+            val gate = CompletableDeferred<String>()
+            twoFactor.recoveryAnswer = { gate.await() }
+            ask()
+            if (left) viewModel.closeRecovery()
+            gate.complete("2026-12-24T10:00:00Z")
+            advanceUntilIdle()
+            assertEquals("left: $left", RecoveryState(open = !left, sent = RecoverySent(executeAt)), viewModel.recovery.value)
+            viewModel.cancelTwoFactor()
+        }
+    }
+
+    @Test
+    fun theWarningDoesNotFollowToAnotherTicket() = runTest {
+        warned()
+        viewModel.cancelTwoFactor()
+        assertEquals(RecoveryState(), viewModel.recovery.value)
+        login.answer = { throw ticket("second") }
+        reachRecovery()
+        viewModel.cancelTwoFactor()
+
+        // Another person's sign-in link takes the step over, also while an answer is on its way.
+        login.answer = { throw ticket("first") }
+        warned()
+        val gate = CompletableDeferred<Unit>()
+        twoFactor.recoveryAnswer = {
+            gate.await()
+            throw httpError(503, mailDown)
+        }
+        ask()
+        emailLinkSignIn.answer = { throw ticket("third") }
+        appLinks.offer("https://app.example.com/login/link#$LINK_TOKEN")
+        advanceUntilIdle()
+        assertEquals(RecoveryState(), viewModel.recovery.value)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        viewModel.openRecovery()
+        assertEquals(RecoveryState(open = true), viewModel.recovery.value)
+    }
+
+    @Test
+    fun aSessionBegunByAPasskeyTakesTheWarningWithTheTicket() = runTest {
+        // The profile is still loading when the session starts, as with a server.
+        val profile = CompletableDeferred<Unit>()
+        val slow = AuthRepository(
+            store, FakeCurrentUserDao(), login, FakeRegisterApi(), SessionApi(FakeMeApi { profile.await(); me() }), FakeEmailVerificationApi(),
+            SessionApi(FakeEmailVerificationApi()), SessionApi(FakeLogoutApi()), twoFactor, FakeEmailLinkApi(), emailLinkSignIn,
+            SessionApi(FakeUsersApi()), FakeAppLanguage(), emptySet(), store.signIns,
+        )
+        val viewModel = authViewModel(slow, store, appLinks)
+        twoFactor.recoveryAnswer = { throw httpError(503, mailDown) }
+        viewModel.signIn("ada@example.com", "pw")
+        viewModel.openRecovery()
+        viewModel.requestRecovery()
+        assertEquals(AuthResult.RecoveryMailUnavailable, viewModel.recovery.value.warning)
+
+        viewModel.signInWithPasskey()
+        viewModel.onPasskeyAnswered(PasskeyOutcome.Answered("{}"))
+        assertFalse(viewModel.twoFactorPending.value)
+        assertEquals(RecoveryState(), viewModel.recovery.value)
+        profile.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(RecoveryState(), viewModel.recovery.value)
+    }
+
+    @Test
+    fun anExpiredTicketTakesTheWarningWithIt() = runTest {
+        warned()
+        twoFactor.answer = { throw httpError(401, challengeInvalid) }
+        viewModel.closeRecovery()
+        viewModel.completeTwoFactor("123456")
+        advanceUntilIdle()
+        assertFalse(viewModel.twoFactorPending.value)
+        assertEquals(RecoveryState(), viewModel.recovery.value)
+    }
+
+    @Test
+    fun aFinishedPasswordResetTakesTheWarningWithTheTicket() = runTest {
+        warned()
+        resets.confirm("t1", "p1", "p1")
+        advanceUntilIdle()
+        assertFalse(viewModel.twoFactorPending.value)
+        assertEquals(RecoveryState(), viewModel.recovery.value)
+        reachRecovery()
+    }
+
+    @Test
+    fun aWaitLongerThanADayHoldsTheRequestForAllOfIt() = runTest {
+        twoFactor.recoveryAnswer = { throw httpError(429, """{"code":"x","retryAfterSeconds":200000}""") }
+        reachRecovery()
+        ask()
+        assertEquals(AuthResult.RateLimited(200_000), viewModel.recovery.value.form.result)
+
+        elapsed += 86_401_000L
+        ask()
+        assertEquals(1, twoFactor.recoveryTickets.size)
+        elapsed += 200_000_000L - 86_401_000L
+        ask()
+        assertEquals(2, twoFactor.recoveryTickets.size)
     }
 
     @Test
@@ -254,7 +450,7 @@ class TwoFactorRecoveryTest {
             assertTrue("left: $left", viewModel.recovery.value.form.busy)
             advanceTimeBy(2)
 
-            assertEquals("left: $left", RecoveryState(open = !left, form = FormState(result = AuthResult.RecoveryUnconfirmed)), viewModel.recovery.value)
+            assertEquals("left: $left", RecoveryState(open = !left, warning = AuthResult.RecoveryUnconfirmed), viewModel.recovery.value)
             viewModel.cancelTwoFactor()
         }
     }

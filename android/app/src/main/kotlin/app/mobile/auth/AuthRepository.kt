@@ -305,7 +305,8 @@ class AuthRepository @Inject constructor(
             when (error.code()) {
                 401 -> AuthResult.TwoFactorExpired
                 409 -> AuthResult.RecoveryUnavailable
-                429 -> throw error
+                // The whole wait, also one of more than a day: the button is held until it is over (UL-900).
+                429 -> AuthResult.RateLimited(retryAfterSeconds(errorBody(error.response()?.errorBody()?.string()), Int.MAX_VALUE.toDouble()))
                 503 -> AuthResult.RecoveryMailUnavailable
                 in 500..599 -> AuthResult.RecoveryUnconfirmed
                 else -> AuthResult.RecoveryFailed
@@ -654,13 +655,7 @@ class AuthRepository @Inject constructor(
 
         /** Maps an error answer to a result by status and `code` (packages/contracts/src/auth). */
         fun errorResult(status: Int, body: String?): AuthResult {
-            val json = body?.let {
-                try {
-                    Serializer.kotlinxSerializationJson.parseToJsonElement(it) as? JsonObject
-                } catch (_: IllegalArgumentException) {
-                    null
-                }
-            }
+            val json = errorBody(body)
             val code = json?.get("code")?.jsonPrimitive?.contentOrNull
             return when {
                 status == 401 && code == "auth.two_factor_required" ->
@@ -683,14 +678,22 @@ class AuthRepository @Inject constructor(
             }
         }
 
+        private fun errorBody(body: String?): JsonObject? = body?.let {
+            try {
+                Serializer.kotlinxSerializationJson.parseToJsonElement(it) as? JsonObject
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+
         /**
          * The wait of a 429: the routes with limits of their own send `retryAfterSeconds`, the general
          * limit (`request.rate_limited`) sends `retryAfterMs`. Null without a believable one.
          */
-        private fun retryAfterSeconds(json: JsonObject?): Int? {
+        private fun retryAfterSeconds(json: JsonObject?, longest: Double = MAX_RETRY_AFTER_SECONDS): Int? {
             fun number(key: String) = (json?.get(key) as? JsonPrimitive)?.doubleOrNull
             val seconds = number("retryAfterSeconds") ?: number("retryAfterMs")?.div(1_000) ?: return null
-            return ceil(seconds).takeIf { it in 1.0..MAX_RETRY_AFTER_SECONDS }?.toInt()
+            return ceil(seconds).takeIf { it in 1.0..longest }?.toInt()
         }
 
         private fun issueList(json: JsonObject?): List<ApiIssue> =
