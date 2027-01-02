@@ -37,7 +37,7 @@ import kotlinx.serialization.Contextual
 data class AdminUpdateSettingRequest (
 
     @Contextual @SerialName(value = "value")
-    val `value`: kotlin.Any?,
+    val `value`: kotlinx.serialization.json.JsonElement,
 
     /* Why: required for keys with `requiresReason`; kept in the audit journal. */
     @SerialName(value = "reason")

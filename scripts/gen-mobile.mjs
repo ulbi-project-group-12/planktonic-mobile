@@ -21,12 +21,15 @@
 // - Android: openapi-generator (Docker image pinned by digest) writes the Kotlin sources of the
 //   :api module (android/api). The package directory is removed first, so a deleted
 //   operation cannot leave a stale file behind. Needs Docker. Its input goes through
-//   flattenListParameters and dropEmptyAnswers first (openapi/openapi.mobile.android.json, git-ignored). A union
+//   flattenListParameters, dropEmptyAnswers and typeAnyValues first (openapi/openapi.mobile.android.json,
+//   git-ignored). A union
 //   (`oneOf`/`anyOf`) becomes a sealed interface with a wrapper class per variant
 //   (`generateOneOfAnyOfWrappers`), and addUnknownVariant gives it one more for the variants
 //   added to the API later (UL-782). A variant told apart by a boolean refuses the other value
 //   (markBooleanTags, checkBooleanTag, UL-799). An answer that is an empty object is not read at all
-//   (dropEmptyAnswers), and a method with `kotlin.Any` fails the run (checkNoAny, UL-815).
+//   (dropEmptyAnswers). A value of any JSON and an object without declared fields inside another one
+//   are `JsonElement` and a map of it (typeAnyValues, UL-1018). A method or a model property with
+//   `kotlin.Any` fails the run (checkNoAny, UL-815).
 // - A field of a request body that may be null has the type `Nullable` in both clients (UL-879): absent
 //   and null are different requests, and both serializers leave a plain null out. The type is
 //   hand-written beside the generated code (Nullable.swift, Nullable.kt); nullableRequestFields finds
@@ -392,17 +395,70 @@ function isEmptyObject({ schema }) {
   );
 }
 
+/** What says what a value is. A schema with none of these takes any JSON. */
+const SHAPE_KEYWORDS = ['$ref', 'allOf', 'anyOf', 'enum', 'items', 'not', 'oneOf', 'properties', 'type'];
+
 /**
- * Throws when a generated Kotlin API has a method that takes or returns `kotlin.Any`: the
- * converter has no serializer for it, so the call would fail before it is sent (UL-815).
+ * Gives a type to the values openapi-generator would make `kotlin.Any`, which has no serializer
+ * (UL-1018). For Kotlin only: Swift has its own containers for them. In a property, a list item or a
+ * map value, a schema without a type (any JSON) becomes `JsonValue`, a `JsonElement` as rule 5 of
+ * normalizeSpec makes it, and an object without declared fields becomes a map of `JsonValue`. A `$ref`
+ * has no siblings, so the description goes; `nullable` stays for nullableRequestFields to see. Pure
+ * and idempotent.
  *
- * @param {string} name the file @param {string} source a generated Kotlin API
+ * @param {any} spec the normalized document @returns {any}
+ */
+export function typeAnyValues(spec) {
+  const out = structuredClone(spec);
+  let used = false;
+  const jsonValue = () => {
+    used = true;
+    return { $ref: `${COMPONENT}${JSON_VALUE}` };
+  };
+  const typed = (/** @type {any} */ schema) => {
+    if (schema === null || typeof schema !== 'object') return schema;
+    if (!SHAPE_KEYWORDS.some((keyword) => keyword in schema)) {
+      return 'nullable' in schema ? { ...jsonValue(), nullable: schema.nullable } : jsonValue();
+    }
+    if (!isEmptyObject({ schema })) return schema;
+    const { properties: _properties, ...map } = schema;
+    return { ...map, additionalProperties: jsonValue() };
+  };
+  for (const node of schemaNodes(out)) {
+    for (const [name, property] of Object.entries(node.properties ?? {})) {
+      node.properties[name] = typed(property);
+    }
+    for (const key of ['items', 'additionalProperties']) {
+      if (key in node) node[key] = typed(node[key]);
+    }
+  }
+  if (used) {
+    out.components ??= {};
+    out.components.schemas ??= {};
+    out.components.schemas[JSON_VALUE] ??= { description: 'Any JSON value.' };
+  }
+  return out;
+}
+
+/**
+ * Throws when a generated Kotlin file has a method that takes or returns `kotlin.Any`, or a property
+ * of that type: there is no serializer for it, so the call would fail before it is sent (UL-815) or
+ * the body could not be read (UL-1018). A function that takes it, as the helpers of an enum do, is fine.
+ *
+ * @param {string} name the file @param {string} source a generated Kotlin API or model
  */
 export function checkNoAny(name, source) {
-  const method = /fun (\w+)\([^\n]*\bkotlin\.Any\b/.exec(source)?.[1];
+  const method = /suspend fun (\w+)\([^\n]*\bkotlin\.Any\b/.exec(source)?.[1];
   if (method !== undefined) {
     throw new Error(
       `${name}: ${method} takes or returns kotlin.Any, which the Kotlin client cannot send or read (dropEmptyAnswers)`,
+    );
+  }
+  // Not in a comment: a line of KDoc starts with `*`.
+  const property = /^(?![ \t]*[*/])[^\n]*?\bva[lr] `?(\w+)`?: [^=\n]*\bkotlin\.Any\b/m.exec(source)?.[1];
+  if (property !== undefined) {
+    throw new Error(
+      `${name}: the property ${property} is kotlin.Any, which the Kotlin client cannot send or read (typeAnyValues)`,
     );
   }
 }
@@ -859,7 +915,7 @@ const KOTLIN_NULLABLE = 'app.mobile.json.Nullable<';
 
 /**
  * Applies dropEnumValuesLine, addUnknownVariant and checkBooleanTag to every generated Kotlin model,
- * patchKotlinNullable to all of them together, and checkNoAny to every API.
+ * patchKotlinNullable to all of them together, and checkNoAny to every API and model.
  * @param {any} spec the Kotlin generator's input
  */
 function postProcessKotlin(spec) {
@@ -883,7 +939,7 @@ function postProcessKotlin(spec) {
   const sources = Object.values(patched);
   checkUnionsPatched(spec, sources);
   checkBooleanTagsPatched(spec, sources);
-  for (const [name, source] of Object.entries(apis)) checkNoAny(name, source);
+  for (const [name, source] of Object.entries({ ...apis, ...patched })) checkNoAny(name, source);
 }
 
 /** @param {string} dir @param {string} extension @returns {Record<string, string>} its files by name */
@@ -1311,7 +1367,7 @@ function main() {
     outputs.push(SWIFT_OUTPUT);
   }
   if (platform !== 'ios') {
-    const androidSpec = dropEmptyAnswers(flattenListParameters(spec));
+    const androidSpec = typeAnyValues(dropEmptyAnswers(flattenListParameters(spec)));
     writeFileSync(join(root, normalizedAndroid), `${JSON.stringify(androidSpec, null, 2)}\n`);
     generateKotlin(normalizedAndroid);
     postProcessKotlin(androidSpec);

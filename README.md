@@ -54,7 +54,10 @@ holds a copy of that document, so a build never needs a planktonic checkout:
   by hand beside the generated code. Null allowed in a nested object, a list, a union or a component of
   a request stops the generation: decide the rule for it first (`nullableRequestFields`).
 - **Empty answers in Kotlin** (UL-815): a successful answer without any field returns `Unit` and its
-  body is not read. A method with `kotlin.Any` fails the generation: Retrofit could not send it.
+  body is not read.
+- **Any JSON in Kotlin** (UL-1018): a value without a type is a `JsonElement`, and an object without
+  declared fields inside another one is a `Map<String, JsonElement>`. A method or a model property with
+  `kotlin.Any` fails the generation: nothing could send or read it.
 
 Regenerating needs macOS with Xcode for Swift and Docker for Kotlin (`scripts/gen-mobile.mjs`).
 Nobody has to regenerate by hand: the workflow does both on GitHub's runners.

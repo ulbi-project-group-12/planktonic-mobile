@@ -40,13 +40,13 @@ import kotlinx.serialization.Contextual
 data class HealthLive200Response (
 
     @Contextual @SerialName(value = "details")
-    val details: kotlin.Any,
+    val details: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonElement>,
 
     @Contextual @SerialName(value = "error")
-    val error: kotlin.Any,
+    val error: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonElement>,
 
     @Contextual @SerialName(value = "info")
-    val info: kotlin.Any,
+    val info: kotlin.collections.Map<kotlin.String, kotlinx.serialization.json.JsonElement>,
 
     @SerialName(value = "instanceId")
     val instanceId: kotlin.String,
