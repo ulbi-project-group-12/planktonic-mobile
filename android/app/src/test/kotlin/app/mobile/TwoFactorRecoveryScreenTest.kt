@@ -270,14 +270,46 @@ class TwoFactorRecoveryScreenTest {
         show()
         for ((result, text) in listOf(
             AuthResult.RecoveryUnavailable to "Account recovery is not available for this account. Contact support.",
-            AuthResult.RecoveryMailUnavailable to "Recovery by email isn’t available on this server right now. If a letter arrives, it is valid.",
-            AuthResult.RecoveryUnconfirmed to "Couldn’t get the server’s answer. The letter may already be on its way: check your email before you try again.",
             AuthResult.RecoveryFailed to "Couldn’t request recovery. Try again a little later.",
         )) {
             failed(result)
             compose.onNodeWithText(text).assertExists()
             compose.onNodeWithText(send).assertIsEnabled()
         }
+        for ((warning, text) in listOf(AuthResult.RecoveryMailUnavailable to mailDown, AuthResult.RecoveryUnconfirmed to mayBeOut)) {
+            recovery = RecoveryState(open = true, warning = warning)
+            compose.onNodeWithText(text).assertExists()
+            compose.onNodeWithText(send).assertIsEnabled()
+        }
+    }
+
+    /** All of it on screen, not only there to be scrolled to. */
+    private fun assertWholeOnScreen(text: Int) {
+        compose.waitForIdle()
+        val node = compose.onNodeWithText(compose.activity.getString(text)).fetchSemanticsNode()
+        assertEquals(node.size.height.toFloat(), node.boundsInRoot.height, 1f)
+    }
+
+    @Test
+    @Config(qualifiers = "ru-w640dp-h360dp-land")
+    fun aTextThatComesWithAnAnswerIsScrolledIntoViewOnAShortScreen() {
+        recovery = RecoveryState(open = true, form = FormState(busy = true))
+        show()
+        recovery = RecoveryState(open = true, warning = AuthResult.RecoveryUnconfirmed)
+        assertWholeOnScreen(R.string.error_two_factor_recovery_unconfirmed)
+
+        // A refusal beside it, which comes below.
+        recovery = RecoveryState(open = true, form = FormState(result = AuthResult.RecoveryFailed), warning = AuthResult.RecoveryUnconfirmed)
+        assertWholeOnScreen(R.string.error_two_factor_recovery_failed)
+    }
+
+    @Test
+    @Config(qualifiers = "ru-w640dp-h360dp-land")
+    fun aWarningIsInViewWhenRecoveryIsOpenedAgainOnAShortScreen() {
+        recovery = RecoveryState(warning = AuthResult.RecoveryMailUnavailable)
+        show()
+        recovery = recovery.copy(open = true)
+        assertWholeOnScreen(R.string.error_two_factor_recovery_mail_unavailable)
     }
 
     private val mayBeOut = "Couldn’t get the server’s answer. The letter may already be on its way: check your email before you try again."

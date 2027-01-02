@@ -1009,7 +1009,9 @@ Versions without a path in their filter leave its links to the browser.
   one the text says that the letter may be on its way.
   A letter may be out after no answer and after a 503, which the server also sends after mailing one
   (UL-900): that warning stays with the ticket, beside later refusals and after the way back, until a
-  letter is confirmed. The texts stand below the buttons, so neither button moves when one appears. A finished password reset ends every unfinished
+  letter is confirmed. The texts stand below the buttons of a screen that starts at the top, so no button
+  moves when one appears and everything fits; when it would not fit (a short screen, large text), the screen
+  scrolls up to show it. A finished password reset ends every unfinished
   sign-in (`SignIns.endUnfinished`), as the server does for its account: the app cannot tell whose the
   reset was. The ticket and the typed code are in memory only, not in saved state.
 - **Passkeys** (UL-533): Credential Manager (`androidx.credentials`, plus its Play services module for
