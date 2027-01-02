@@ -377,6 +377,38 @@ class WorkspaceMembersRepositoryTest {
         assertEquals(0, world.count("role") + world.count("remove"))
     }
 
+    /** The two answers of a read can be of two moments: the reader's own row may have another role than the reader. */
+    @Test
+    fun nobodyChangesThemself() = world { world ->
+        world.roles["Me"] = "MEMBER"
+        world.ownRole = "OWNER"
+        world.hearChanged()
+        runCurrent()
+        assertTrue("Me MEMBER" in world.rows()!!)
+        assertEquals(WorkspaceRole.OWNER, world.state.viewerRole)
+        world.members.remove(world.team, "$ME")
+        world.members.setRole(world.team, "$ME", WorkspaceRole.ADMIN)
+        runCurrent()
+        assertEquals(0, world.count("role") + world.count("remove"))
+    }
+
+    @Test
+    fun nobodyIsChangedWhileTheReaderIsNotKnown() = world { world ->
+        world.signOut()
+        world.signIn("next", isKnown = false)
+        val next = world.team.copy(signIn = world.tokens.signIns.current!!)
+        world.members.show(next)
+        runCurrent()
+        assertEquals(all, world.rows(next))
+        world.members.remove(next, bob)
+        runCurrent()
+        assertEquals(0, world.count("remove"))
+        world.tokens.noteUser("$ME")
+        world.members.remove(next, bob)
+        runCurrent()
+        assertEquals(1, world.count("remove"))
+    }
+
     @Test
     fun aReadFromBeforeTheWriteSaysNothing() = world { world ->
         for (isRemoval in listOf(false, true)) {

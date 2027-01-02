@@ -41,6 +41,9 @@ class MembersWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedI
     // The server.
     var isMember = true
     val roles = mutableMapOf("Me" to "OWNER", "Ann" to "ADMIN", "Bob" to "MEMBER", "cid" to "MEMBER")
+
+    /** What the workspace says of the reader, when that is of another moment than [roles]. */
+    var ownRole: String? = null
     val asked = mutableListOf<Asked>()
 
     /** The names of the requests whose answers wait until [release]. */
@@ -78,7 +81,7 @@ class MembersWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedI
 
     private val api = FakeWorkspaceApi().apply {
         list = { listOf(workspace("team"), workspace("other")) }
-        get = { slug -> request("own", slug) { WorkspaceGetBySlug200Response(false, idOf(slug), slug, roles.getValue("Me"), slug) } }
+        get = { slug -> request("own", slug) { WorkspaceGetBySlug200Response(false, idOf(slug), slug, ownRole ?: roles.getValue("Me"), slug) } }
         changeRole = { slug, id, role ->
             request("role", slug) {
                 val name = nameOf(id)
@@ -151,8 +154,8 @@ class MembersWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedI
         tokens.save(null)
     }
 
-    suspend fun signIn(name: String) = tokens.signIns.change {
+    suspend fun signIn(name: String, isKnown: Boolean = true) = tokens.signIns.change {
         tokens.save(Tokens(name, name))
-        tokens.noteUser("$ME")
+        if (isKnown) tokens.noteUser("$ME")
     }
 }
