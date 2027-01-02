@@ -917,7 +917,8 @@ struct ChannelPinsOrderTests {
         await world.store.connect()
         await world.expectOut("list", "list")
         await world.answer(1)
-        #expect(world.shown == [3])
+        // Of after the connect: the old list went with it (UL-1121).
+        #expect(world.pins.pins == nil && world.pins.loadFailure != nil)
         await quiet(rounds: 30)
         let pages = await world.server.pages
         await world.answer(0)

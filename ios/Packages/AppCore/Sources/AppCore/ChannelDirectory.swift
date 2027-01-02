@@ -729,6 +729,7 @@ public final class ChannelDirectory {
             },
             onDoubt: { [weak self] newest in self?.noteDoubt(id, newest: newest) },
             onChanged: { [weak self] message in self?.savedMessagesList?.applyMessage(message) })
+        feed.pins.isConnected = isConnected
         feed.isRemoved = { [weak self] in self?.removed.contains(id) ?? false }
         feed.onRefused = { [weak self] refusal in
             guard let self else { return }
@@ -820,6 +821,7 @@ public final class ChannelDirectory {
         isOffline = false
         notifications?.connected()
         savedMessagesList?.connected()
+        for feed in feeds.values { feed.pins.connected(reads: feed.canSend) }
     }
 
     private var isConnected: @MainActor () -> Bool { { [weak self] in self?.isOffline == false } }

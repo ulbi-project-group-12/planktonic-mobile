@@ -5,12 +5,13 @@ import Testing
 
 /// A list that a connect has read again, as its screen sees it.
 enum ReconnectList: CaseIterable, Sendable {
-    case saved
+    case saved, pins
 
     /// Part of the request line of its own read.
     var request: String {
         switch self {
         case .saved: "/team/saved-messages"
+        case .pins: "/channels/\(World.general)/pins"
         }
     }
 
@@ -19,8 +20,21 @@ enum ReconnectList: CaseIterable, Sendable {
         switch self {
         case .saved:
             #"{"items":[{"savedAt":"2026-12-10T10:00:00.000Z","channel":{"id":"\#(World.general)","name":"general","type":"PUBLIC"},"message":\#(OutboxServer.wire(Self.row))}],"nextCursor":null}"#
+        case .pins: #"{"pins":[\#(Self.pin)]}"#
         }
     }
+
+    /// Events about what the list shows, and about something new in it.
+    var events: [String] {
+        let edited = OutboxServer.wire(Self.row).replacingOccurrences(of: #""version":1"#, with: #""version":2"#)
+        return switch self {
+        case .saved: [#"["message:updated",{"message":\#(edited)}]"#]
+        case .pins: [#"["message:updated",{"message":\#(edited)}]"#, #"["pin:added",{"pin":\#(Self.pin)}]"#]
+        }
+    }
+
+    private static let pin =
+        #"{"channelId":"\#(World.general)","messageId":"0190f5c4-0000-7000-9000-c10000000001","pinnedById":"\#(World.grace)","pinnedAt":"2026-12-10T10:10:00.000Z","message":\#(OutboxServer.wire(row))}"#
 
     private static let row = OutboxServer.Row(
         seq: 1, channel: World.general, author: World.grace, key: "0190f5c4-0000-7000-8000-00000000f001", body: "secret")
@@ -76,6 +90,9 @@ final class ReconnectWorld {
     func open(_ list: ReconnectList) async {
         switch list {
         case .saved: await directory.savedMessages()?.load()
+        case .pins:
+            await app.feed().beginVisit(unread: nil)
+            await app.feed().pins.load()
         }
     }
 
@@ -83,6 +100,7 @@ final class ReconnectWorld {
     func press(_ list: ReconnectList) async {
         switch list {
         case .saved: await directory.savedMessagesList?.catchUp()
+        case .pins: await app.feed().pins.load()
         }
     }
 
@@ -90,12 +108,14 @@ final class ReconnectWorld {
     func shows(_ list: ReconnectList) -> Bool? {
         switch list {
         case .saved: directory.savedMessagesList?.items.map { !$0.isEmpty }
+        case .pins: app.feed().pins.pins.map { !$0.isEmpty }
         }
     }
 
     func hasFailed(_ list: ReconnectList) -> Bool {
         switch list {
         case .saved: directory.savedMessagesList?.loadFailure != nil
+        case .pins: app.feed().pins.loadFailure != nil
         }
     }
 
@@ -122,6 +142,9 @@ struct ReconnectListsTests {
         #expect(world.shows(list) == true)
         await world.pass(.milliseconds(1))
         #expect(world.shows(list) == nil && !world.hasFailed(list))
+        for event in list.events { await world.realtime.handle(SocketEvent(payload: event)!) }
+        await quiet(rounds: 10)
+        #expect(world.shows(list) == nil)
         await own.release.raise()
         #expect(await until { world.shows(list) == true })
         await rest.release.raise()
@@ -207,5 +230,36 @@ struct ReconnectListsTests {
         await world.answer(list, 500)
         await world.press(list)
         #expect(world.shows(list) == true && world.hasFailed(list))
+    }
+
+    /// A channel that nobody has open: its next visit must not begin with the old pins.
+    @Test func thePinsOfAChannelThatNobodySeesGoAtOnce() async {
+        let world = await ReconnectWorld.showing(.pins)
+        world.app.feed().endVisit()
+        let own = await world.server.gate(ReconnectList.pins.request)
+        #expect(await world.connect())
+        #expect(await until { await own.arrived.raised > 0 })
+        #expect(world.shows(.pins) == nil)
+        await own.release.raise()
+        #expect(await until { world.shows(.pins) == true })
+    }
+
+    /// The server wants no reads for a minute: nothing is asked for, and the spinner does not turn for nothing.
+    @Test(arguments: [ReconnectList.saved, .pins]) func aPauseOfTheServerIsKept(list: ReconnectList) async {
+        let world = await ReconnectWorld.showing(list)
+        await world.server.unstub()
+        await world.server.stub(
+            list.request, 429, #"{"statusCode":429,"message":"Too many","retryAfterMs":60000}"#, always: true)
+        await world.press(list)
+        #expect(world.shows(list) == true)
+        let reads = await world.reads(list)
+        #expect(await world.connect())
+        await world.pass(.seconds(2))
+        #expect(world.shows(list) == nil && world.hasFailed(list))
+        await world.answer(list, 200)
+        await world.pass(.seconds(50))
+        #expect(await world.reads(list) == reads)
+        await world.pass(.seconds(10))
+        #expect(await until { world.shows(list) == true && !world.hasFailed(list) })
     }
 }
