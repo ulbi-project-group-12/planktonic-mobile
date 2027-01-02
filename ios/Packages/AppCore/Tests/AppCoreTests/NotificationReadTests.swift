@@ -1118,7 +1118,8 @@ struct NotificationReadTests {
     @Test(arguments: [true, false]) func aFailureIsToldOnce(isOfAll: Bool) async {
         let world = await world()
         world.server.instead = [NotificationServer.readAll: (503, "{}"), NotificationServer.read: (503, "{}")]
-        if isOfAll { world.center.readAll() } else { world.center.markRead(world.rows[3].id) }
+        let first = world.rows[3].id
+        if isOfAll { world.center.readAll() } else { world.center.markRead(first) }
         #expect(await until { world.center.readFailed })
         #expect(world.center.readFailures == 1)
         // A new row, one that is read, a new list, and one that comes after the old rows have gone.
@@ -1131,15 +1132,68 @@ struct NotificationReadTests {
         world.connect()
         await world.pass(.seconds(2))
         #expect(world.center.rows == nil)
+        // The number comes while the rows are away.
+        world.store([.review])
+        world.deliver()
+        await world.pass()
+        #expect(world.center.rows == nil && world.center.readFailed == isOfAll)
         world.server.holds = { _ in false }
         world.server.release(list)
-        #expect(await until { world.isStill && world.rows.count == 11 })
+        #expect(await until { world.isStill && world.rows.count == 12 })
         // Another one while the first stands.
-        world.center.markRead(world.rows[5].id)
+        world.center.markRead(world.rows[8].id)
         await quiet(rounds: 20)
+        #expect(world.center.readFailed && world.center.readFailures == 1)
+        // The first is read elsewhere, and the text stays for the other one.
+        world.server.markRead(first)
+        world.deliver()
+        await world.pass()
         #expect(world.center.readFailed && world.center.readFailures == 1)
         world.center.retryRead()
         #expect(await until { world.center.readFailed && world.center.readFailures == 2 })
+    }
+
+    /// The text goes while the last row is marked alone, and comes back: that is a failure of its own.
+    @Test func aRowThatFailsAfterAFailedReadAllIsToldToo() async {
+        let world = await world([.review])
+        world.server.instead = [NotificationServer.readAll: (503, "{}"), NotificationServer.read: (503, "{}")]
+        world.center.readAll()
+        #expect(await until { world.center.readFailed && world.center.readFailures == 1 })
+        await world.pass()
+        world.center.markRead(world.rows[0].id)
+        #expect(!world.center.readFailed)
+        #expect(await until { world.center.readFailed })
+        #expect(world.center.readFailures == 2)
+    }
+
+    /// The marking fails while the rows are away after a connect. Only the list says whether the server took it after all. What was
+    /// told before, of another row that was read since, does not speak for it.
+    @Test(arguments: [true, false], [true, false]) func aFailureWithoutRowsIsToldWithTheList(isTaken: Bool, isSecond: Bool) async {
+        let world = await world([.review, .review])
+        world.server.instead[NotificationServer.read] = (503, "{}")
+        if isSecond {
+            world.center.markRead(world.rows[1].id)
+            #expect(await until { world.center.readFailed && world.center.readFailures == 1 })
+        }
+        let before = world.center.readFailures
+        world.server.holds = { $0.hasPrefix(list) || $0.hasPrefix(NotificationServer.read) }
+        let id = world.rows[0].id
+        world.center.markRead(id)
+        #expect(await until { world.server.isHolding })
+        world.server.markRead(world.server.items["a"]![0].id)
+        if isTaken { world.server.markRead(id) }
+        world.server.events = [:]
+        world.connect()
+        await world.pass(.seconds(2))
+        #expect(world.center.rows == nil)
+        world.server.holds = { $0.hasPrefix(list) }
+        world.server.release(NotificationServer.read, as: (503, "{}"))
+        await quiet(rounds: 20)
+        #expect(!world.center.readFailed && world.center.readFailures == before)
+        world.server.holds = { _ in false }
+        while world.server.isHolding { world.server.release() }
+        #expect(await until { world.isStill && world.rows.count == 2 })
+        #expect(world.center.readFailed == !isTaken && world.center.readFailures == before + (isTaken ? 0 : 1))
     }
 
     /// "Read all" takes over what a tap could not do.

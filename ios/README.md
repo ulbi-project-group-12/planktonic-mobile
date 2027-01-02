@@ -313,7 +313,7 @@ written to disk or to a log.
 - **Marking:** a tap marks the row at once, whatever becomes of the opening, and also one that leads nowhere; a swipe, or "Mark read" among VoiceOver's actions, marks it without
   opening. If the server does not take it, the row is unread again and "Try again" stands over the end of the list; nothing repeats it by itself. It goes
   once the row was read in another way, whatever came first. A failed "Read all" is only about what was there at the press: a later notification neither keeps it nor brings it
-  back. Pressed without a list, nothing tells what was there, so the failure goes when the list comes. VoiceOver says a failure once. A swipe, "Mark read" and "Read all" end no lookup of an earlier tap: they do not say where the reader wants to go.
+  back. Pressed without a list, nothing tells what was there, so the failure goes when the list comes. VoiceOver says a failure once, also one that shows only when the list is back; one more beside a shown one is not said. A swipe, "Mark read" and "Read all" end no lookup of an earlier tap: they do not say where the reader wants to go.
   A row that was read one by one stays read whatever an older list or event says. Looking marks nothing.
 - **"Read all"** waits for the server, whose moment (`upTo`) decides: what comes meanwhile stays unread. Its answer and its event say the same moment, and the second
   of them changes nothing. Rows up to it, also of an answer on its way, show as read, and the list is read once more: one that was committed late may still be unread.

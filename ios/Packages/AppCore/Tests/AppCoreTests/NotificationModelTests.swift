@@ -65,6 +65,9 @@ private final class NotificationModel {
     var pressed: Set<String> = []
     /// Nothing was here then.
     var isPressedBlind = false
+    /// What had been said when no failure was shown last, and when one was.
+    var saidBefore = 0
+    var lastShown: (said: Int, marks: Int)?
 
     init(seed: UInt64) {
         self.seed = seed
@@ -290,14 +293,24 @@ private final class NotificationModel {
     }
 
     /// The reader marks, or somebody reads on another device.
-    func readSomething() throws {
+    func readSomething() async throws {
         let server = world.server
         switch Int.random(in: 0..<10, using: &random) {
         case 0..<4:
-            guard let row = world.rows.randomElement(using: &random) else { return }
+            let rows = world.rows.filter(\.isUnread)
+            guard let row = (rows.isEmpty ? world.rows : rows).randomElement(using: &random) else { return }
             log.append("marks \(row.id.suffix(3))")
             world.center.markRead(row.id)
+            guard !isDown, Int.random(in: 0..<4, using: &random) == 0 else { return }
+            log.append("connects again, and the rows go")
+            connect()
+            try await rest()
+            world.clock.advance(by: .seconds(2))
         case 4..<6:
+            if Int.random(in: 0..<3, using: &random) == 0, let last = server.items[account]!.last {
+                log.append("elsewhere reads all but \(last.id.suffix(3))")
+                for item in server.items[account]! where item.id != last.id { server.markRead(item.id, account) }
+            }
             log.append("reads all")
             world.center.readAll()
         case 6:
@@ -311,6 +324,21 @@ private final class NotificationModel {
             log.append("elsewhere reads all")
             server.markAllRead(account)
         }
+    }
+
+    var marksSent: Int { world.server.count(NotificationServer.read) + world.server.count(NotificationServer.readAll) }
+
+    /// Each shown failure was said once.
+    func checkSaid() throws {
+        let said = world.center.readFailures
+        guard world.center.readFailed else {
+            if world.center.rows != nil { saidBefore = said }
+            return
+        }
+        try check(said > saidBefore, "a failure that was not said")
+        if let last = lastShown, last.marks == marksSent { try check(said == last.said, "a failure said again") }
+        // One that is still out may fail without a new request.
+        lastShown = world.server.held.contains { $0.path.hasPrefix("/api/read-") } ? nil : (said, marksSent)
     }
 
     /// A shown failure concerns a row that was there when the press was made.
@@ -331,6 +359,7 @@ private final class NotificationModel {
         let (wasReadingAll, wasUnread) = (world.center.isReadingAll, Set(world.rows.filter(\.isUnread).map(\.id)))
         let before = (isDown: isDown, asks: server.count(NotificationServer.number), sent: sent)
         try await act()
+        if !world.center.readFailed, world.center.rows != nil || world.center.isReadingAll { saidBefore = world.center.readFailures }
         if world.center.isReadingAll, !wasReadingAll {
             pressed = Set(server.items[account]!.map(\.id))
             isPressedBlind = world.center.rows == nil
@@ -349,6 +378,7 @@ private final class NotificationModel {
         }
         try checkAll()
         try checkFailure()
+        try checkSaid()
     }
 
     /// All that the reader did and that asks for the number: a marking asks with its answer.
@@ -358,10 +388,10 @@ private final class NotificationModel {
         let server = world.server
         switch Int.random(in: 0..<125, using: &random) {
         case 100..<114: hearOne()
-        case 114..<125: try readSomething()
+        case 114..<125: try await readSomething()
         case 0..<38:
             guard let one = server.held.randomElement(using: &random) else { return }
-            let isRead = Int.random(in: 0..<5, using: &random) > 0
+            let isRead = Int.random(in: 0..<(one.path.hasPrefix("/api/read-") ? 2 : 5), using: &random) > 0
             let failure = [(503, "{}"), (NotificationServer.offline, ""), (429, "{}"), (403, #"{"code":"auth.email_unverified"}"#)]
                 .randomElement(using: &random)!
             log.append("answer \(one.path) \(isRead ? "" : "\(failure.0)")")
@@ -450,7 +480,7 @@ private final class NotificationModel {
             wish()
             world.signIn(account)
             (told, connectedAt, tap, opened, signedInAt) = ([], nil, nil, 0, SavedOrder.next())
-            (pressed, isPressedBlind) = ([], false)
+            (pressed, isPressedBlind, saidBefore, lastShown) = ([], false, 0, nil)
             (toldNew, toldRead, countsBefore) = ([], [], server.counts[account]?.count ?? 0)
             refreshes += 1
             world.show()
@@ -520,6 +550,7 @@ private final class NotificationModel {
             try await rest()
         }
         try checkFailure(atRest: true)
+        try checkSaid()
         world.center.retryRead()
         for _ in 0..<2 {
             try await rest()

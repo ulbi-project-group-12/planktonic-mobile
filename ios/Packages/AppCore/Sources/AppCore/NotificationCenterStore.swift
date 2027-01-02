@@ -127,6 +127,8 @@ public final class NotificationCenterStore {
     private var lastPress = ReadAll(hasMore: false)
     /// Grows with each failure to mark something that is to be told.
     public private(set) var readFailures = 0
+    /// What the text that is shown was told for.
+    @ObservationIgnored private var told: Set<String> = []
     /// The moment of the last "Read all": its answer and its event say the same.
     @ObservationIgnored private var lastReadAll: Date?
     private let count: NotificationCount
@@ -165,7 +167,13 @@ public final class NotificationCenterStore {
     /// Something that the reader wanted to mark as read is still unread, so "Try again" has something to do. It is looked at here
     /// and not where a marking fails: the row may have been read in another way before that or after it.
     public var readFailed: Bool {
-        readAllFailed && isLeft || loaded?.contains { isUnread($0) && failedMarks.contains($0.shown.id) } == true
+        !shownFailures.isEmpty
+    }
+
+    /// The rows, and "" for a "Read all".
+    private var shownFailures: Set<String> {
+        let rows = loaded?.filter { isUnread($0) && failedMarks.contains($0.shown.id) } ?? []
+        return Set(rows.map(\.shown.id) + (readAllFailed && isLeft ? [""] : []))
     }
 
     /// Whether something of what the last "Read all" was about is still unread.
@@ -350,13 +358,16 @@ public final class NotificationCenterStore {
         guard isLive, loaded?.contains(where: { $0.shown.id == id && isUnread($0) }) == true else { return }
         failedMarks.remove(id)
         marking.insert(id)
+        tell()
         send({ _ = try await $0.notificationMarkRead(path: .init(id: id)).ok }) { store, answer in
             store.marking.remove(id)
             switch answer {
             case .success: store.noteRead(id)
             // It is not there any more, and the list will say so.
             case .failure(let error) where error.apiError?.code == "notification.not_found": store.want()
-            case .failure: store.noteFailure { $0.failedMarks.insert(id) }
+            case .failure:
+                store.failedMarks.insert(id)
+                store.tell()
             }
         }
     }
@@ -364,7 +375,7 @@ public final class NotificationCenterStore {
     /// All there are when the server hears it. What comes after that stays unread, so no row changes before the answer.
     public func readAll() {
         guard isLive, !isReadingAll, hasUnread else { return }
-        (isReadingAll, readAllFailed, failedMarks) = (true, false, [])
+        (isReadingAll, readAllFailed, failedMarks, told) = (true, false, [], [])
         // No id is between that of the newest and this.
         lastPress = ReadAll(end: loaded.map { ($0.first?.shown.id ?? "") + "+" }, hasMore: isMoreThanHere)
         send({ try await $0.notificationMarkAllRead().ok.body.json.upTo }) { store, answer in
@@ -372,7 +383,7 @@ public final class NotificationCenterStore {
             switch answer {
             case .success(let upTo): store.noteReadAll(upTo)
             case .failure:
-                store.noteFailure { $0.readAllFailed = true }
+                store.readAllFailed = true
                 // All may have been read in another way by now.
                 store.endFailures()
             }
@@ -427,11 +438,16 @@ public final class NotificationCenterStore {
         endFailures()
     }
 
-    /// One that is shown already is not told again.
-    private func noteFailure(_ note: (NotificationCenterStore) -> Void) {
-        let wasShown = readFailed
-        note(self)
-        if readFailed, !wasShown { readFailures += 1 }
+    /// After all that may show or end a failure. One more beside a shown one is not told. Without the rows nothing has ended: they
+    /// bring it back.
+    private func tell() {
+        let shown = shownFailures
+        if shown.isEmpty {
+            if loaded != nil { told = [] }
+            return
+        }
+        if told.isDisjoint(with: shown) { readFailures += 1 }
+        told.formUnion(shown)
     }
 
     /// The number tells of unread ones that are not among the rows.
@@ -447,6 +463,7 @@ public final class NotificationCenterStore {
     /// tells of its own.
     private func endFailures() {
         if !isLeft { readAllFailed = false }
+        tell()
     }
 
     // MARK: the events
