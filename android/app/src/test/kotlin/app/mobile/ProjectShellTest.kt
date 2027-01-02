@@ -5,6 +5,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
@@ -40,10 +41,12 @@ import app.mobile.workspace.PendingInvite
 import app.mobile.workspace.Workspace
 import app.mobile.workspace.WorkspaceRepository
 import app.mobile.auth.SessionApi
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -232,6 +235,54 @@ class ProjectShellTest {
         node("New project").performClick()
         assertEquals(1, wishes)
         node("New project").assertDoesNotExist()
+    }
+
+    @Test
+    fun aSaveThatEndsDuringARotationClosesTheForm() {
+        val process = Process()
+        val viewModel = process.viewModel
+        var isThere by mutableStateOf(true)
+        var backs = 0
+        compose.setContent {
+            val holder = rememberSaveableStateHolder()
+            AppTheme { if (isThere) holder.SaveableStateProvider("edit") { ProjectEditRoute(viewModel, "team", "CORE") { backs++ } } }
+        }
+        compose.onNode(hasSetTextAction() and hasText("Core")).performTextReplacement("Mine")
+        val gate = CompletableDeferred<Unit>()
+        process.world.around = { if (it == "save") ProjectWorld.Call(it, after = { gate.await() }) else ProjectWorld.Call(it) }
+        node("Save").performClick()
+        compose.runOnIdle { isThere = false }
+        compose.runOnIdle { gate.complete(Unit) }
+        assertEquals(0, backs)
+        compose.runOnIdle { isThere = true }
+        compose.waitForIdle()
+        assertEquals(1, backs)
+    }
+
+    @Test
+    fun aFormOpenedAfterItsSaveEndedUnseenStaysOpen() {
+        val (process) = shell()
+        node("The core").performClick()
+        node("Edit").performClick()
+        compose.onNode(hasSetTextAction() and hasText("Core")).performTextReplacement("Mine")
+        val gate = CompletableDeferred<Unit>()
+        process.world.around = { if (it == "save") ProjectWorld.Call(it, after = { gate.await() }) else ProjectWorld.Call(it) }
+        node("Save").performClick()
+        back()
+        compose.runOnIdle { gate.complete(Unit) }
+        node("Edit").performClick()
+        compose.waitForIdle()
+        node("Save").assertExists()
+    }
+
+    @Test
+    fun aPageOfAnotherWorkspaceThanTheOpenOneIsEmpty() {
+        val process = Process()
+        process.viewModel.show("team", "CORE")
+        runBlocking {
+            assertEquals("Core", process.viewModel.page("team", "CORE").first().details?.texts?.name)
+            assertNull(process.viewModel.page("other", "CORE").first().details)
+        }
     }
 
     // The end of the process

@@ -1,6 +1,5 @@
 package app.mobile.ui.projects
 
-import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,7 +33,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -92,10 +94,13 @@ private fun shownPage(viewModel: ProjectsViewModel, slug: String, projectKey: St
 @Composable
 fun ProjectEditRoute(viewModel: ProjectsViewModel, slug: String, projectKey: String, onBack: () -> Unit) {
     val place by viewModel.places.collectAsStateWithLifecycle()
-    val activity = LocalActivity.current
-    // Not after a rotation: a save may have ended while the screen was made anew.
+    // Once for each opening, and not after a rotation: a save may have ended while the screen was made anew.
+    var isStarted by rememberSaveable { mutableStateOf(false) }
     DisposableEffect(viewModel, slug, projectKey, place) {
-        if (activity?.isChangingConfigurations != true) viewModel.startEdit(slug, projectKey)
+        if (!isStarted && place != null) {
+            viewModel.startEdit(slug, projectKey)
+            isStarted = true
+        }
         onDispose {}
     }
     val page = shownPage(viewModel, slug, projectKey)

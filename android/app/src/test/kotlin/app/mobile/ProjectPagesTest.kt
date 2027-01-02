@@ -14,6 +14,7 @@ import app.mobile.tasks.TaskFailure
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
@@ -22,6 +23,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -230,6 +232,50 @@ class ProjectPagesTest {
         world.pages.retry(world.core)
         runCurrent()
         assertEquals(reads + 3, world.count("read"))
+    }
+
+    @Test
+    fun aReadFromBeforeALaterRefusalOfAClosedProjectIsAskedAgain() = test { world ->
+        world.server[0].isReadable = false
+        world.tasks.projectRemoved("team", "CORE")
+        runCurrent()
+        world.server[0].isReadable = true
+        val gate = world.holding("read")
+        world.pages.retry(world.core)
+        runCurrent()
+        val reads = world.count("read")
+        world.tasks.projectRemoved("team", "CORE")
+        runCurrent()
+        assertEquals("one is out already", reads, world.count("read"))
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(reads + 1, world.count("read"))
+        assertEquals("Core", world.name)
+    }
+
+    @Test
+    fun anAnswerThatOutrunsItsCancellationSaysNothing() = test { world ->
+        val gate = CompletableDeferred<Unit>()
+        world.around = { if (it == "read") Call(it, after = { withContext(NonCancellable) { gate.await() } }) else Call(it) }
+        world.pages.changed("team")
+        runCurrent()
+        world.server[0].name = "New"
+        world.around = { Call(it) }
+        world.pages.changed("team")
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals("New", world.name)
+    }
+
+    @Test
+    fun theOwnRefusalOfASaveCostsOneRead() = test { world ->
+        world.type(NAME, "Mine")
+        world.failing("save") { refusal(404, "project.not_found") }
+        val reads = world.count("read")
+        save(world)
+        assertEquals("Core", world.name)
+        assertEquals(reads + 1, world.count("read"))
     }
 
     // After a connect
@@ -548,8 +594,10 @@ class ProjectPagesTest {
     fun aRefusedRightClosesTheFormAndNotTheProject() = test { world ->
         world.type(NAME, "Mine")
         world.server[0].canEdit = false
+        world.around = { if (it == "read") Call(it, before = { awaitCancellation() }) else Call(it) }
         save(world)
-        assertFalse(world.page.details!!.canEdit)
+        assertFalse("before any read says so", world.page.details!!.canEdit)
+        world.around = { Call(it) }
         assertEquals("Core", world.name)
         assertNull("its tasks stay open", world.tasks.current(world.team.signIn, "team").block("CORE"))
         world.server[0].canEdit = true
@@ -593,6 +641,7 @@ class ProjectPagesTest {
         val gate = world.holding("save")
         save(world)
         world.server[0].isReadable = false
+        world.around = { if (it == "read") Call(it, before = { awaitCancellation() }) else Call(it) }
         world.tasks.projectRemoved("team", "CORE")
         gate.complete(Unit)
         runCurrent()
