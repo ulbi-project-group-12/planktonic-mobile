@@ -35,6 +35,8 @@ import kotlinx.serialization.Contextual
  * @param chatModel
  * @param dailyTokenBudget
  * @param enabled
+ * @param lastCheckError
+ * @param lastCheckedAt
  * @param rpmLimit
  * @param version
  */
@@ -59,6 +61,12 @@ data class WorkspaceAiSettingsGet200ResponseOwn (
 
     @SerialName(value = "enabled")
     val enabled: kotlin.Boolean,
+
+    @SerialName(value = "lastCheckError")
+    val lastCheckError: kotlin.String?,
+
+    @Contextual @SerialName(value = "lastCheckedAt")
+    val lastCheckedAt: java.time.OffsetDateTime?,
 
     @SerialName(value = "rpmLimit")
     val rpmLimit: kotlin.Int?,

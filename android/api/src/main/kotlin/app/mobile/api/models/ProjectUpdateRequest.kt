@@ -23,6 +23,7 @@
 
 package app.mobile.api.models
 
+import app.mobile.api.models.ProjectUpdateRequestExpected
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
@@ -30,6 +31,7 @@ import kotlinx.serialization.Contextual
 
 /**
  * @param description
+ * @param expected
  * @param name
  */
 @Serializable
@@ -37,10 +39,13 @@ import kotlinx.serialization.Contextual
 data class ProjectUpdateRequest (
 
     @SerialName(value = "description")
-    val description: kotlin.String,
+    val description: kotlin.String? = null,
+
+    @SerialName(value = "expected")
+    val expected: ProjectUpdateRequestExpected? = null,
 
     @SerialName(value = "name")
-    val name: kotlin.String
+    val name: kotlin.String? = null
 
 ) {
 
