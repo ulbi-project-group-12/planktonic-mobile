@@ -771,6 +771,30 @@ struct ReconnectListsTests {
         await load.value
     }
 
+    /// The names have failed so far, and the rows have gone with their pages to come back.
+    @Test func theNamesComeWithRowsThatWereGone() async throws {
+        let world = await twoPages(of: .saved)
+        // Another visit: nothing of the first one is known.
+        await world.directory.load(workspace: "side")
+        await world.directory.load(workspace: "team")
+        await world.server.stub("/team/members", 500, "{}", always: true)
+        let list = try #require(world.directory.savedMessages())
+        await list.load()
+        await list.loadMore()
+        #expect(list.items?.count == 2 && list.names.isEmpty)
+        let own = await world.server.gate(ReconnectList.saved.request)
+        #expect(await world.connect())
+        #expect(await until { await own.arrived.raised > 0 })
+        await world.pass(.seconds(2))
+        #expect(list.items == nil && list.names.isEmpty)
+        await world.server.unstub()
+        await world.server.stub("/team/members", 200, ReconnectList.newMessage.answer, always: true)
+        await world.server.stub(ReconnectList.saved.request, 200, ReconnectList.saved.answer, always: true)
+        #expect(await world.connect())
+        await own.release.raise()
+        #expect(await until { list.items?.isEmpty == false && list.names[World.grace] == "Grace" })
+    }
+
     /// A closed group opens by the reads of its feed or of the lists, not by one more at each connect.
     @Test func aConnectDoesNotAskForAClosedGroup() async throws {
         let world = await ReconnectWorld.showing(.groupPeople)
