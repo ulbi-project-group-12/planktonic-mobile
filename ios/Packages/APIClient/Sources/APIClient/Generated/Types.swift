@@ -713,14 +713,14 @@ public protocol APIProtocol: Sendable {
     func workspaceUpdate(_ input: Operations.WorkspaceUpdate.Input) async throws -> Operations.WorkspaceUpdate.Output
     /// Get the own AI provider of a workspace, without its access key
     ///
-    /// Only stored for now: AI requests of the workspace still go to the shared provider of the server.
+    /// While `enabled`, this provider answers the AI requests of the workspace, and the shared one of the server never does. The search index still uses the shared embedding model.
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/ai-settings`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/ai-settings/get(WorkspaceAiSettings_get)`.
     func workspaceAiSettingsGet(_ input: Operations.WorkspaceAiSettingsGet.Input) async throws -> Operations.WorkspaceAiSettingsGet.Output
     /// Save the own AI provider of a workspace
     ///
-    /// Only stored for now: AI requests of the workspace still go to the shared provider of the server. Without `apiKey` the stored key stays, for the same `baseUrl` only.
+    /// While `enabled`, this provider answers the AI requests of the workspace, and the shared one of the server never does. The search index still uses the shared embedding model. Without `apiKey` the stored key stays, for the same `baseUrl` only.
     ///
     /// - Remark: HTTP `PUT /api/workspaces/{slug}/ai-settings`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/ai-settings/put(WorkspaceAiSettings_save)`.
@@ -730,6 +730,13 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `DELETE /api/workspaces/{slug}/ai-settings`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/ai-settings/delete(WorkspaceAiSettings_remove)`.
     func workspaceAiSettingsRemove(_ input: Operations.WorkspaceAiSettingsRemove.Input) async throws -> Operations.WorkspaceAiSettingsRemove.Output
+    /// Check the connection to the own AI provider of a workspace
+    ///
+    /// Sends one small request without any data of the workspace to the stored provider, switched on or not, and waits at most 15 seconds for its outcome. `error` is `null` when it works. Checks of one workspace at the same time share one request.
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/ai-settings/test`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/ai-settings/test/post(WorkspaceAiSettings_test)`.
+    func workspaceAiSettingsTest(_ input: Operations.WorkspaceAiSettingsTest.Input) async throws -> Operations.WorkspaceAiSettingsTest.Output
     /// Get a channel by id
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/channels/{channelId}`.
@@ -2764,7 +2771,7 @@ extension APIProtocol {
     }
     /// Get the own AI provider of a workspace, without its access key
     ///
-    /// Only stored for now: AI requests of the workspace still go to the shared provider of the server.
+    /// While `enabled`, this provider answers the AI requests of the workspace, and the shared one of the server never does. The search index still uses the shared embedding model.
     ///
     /// - Remark: HTTP `GET /api/workspaces/{slug}/ai-settings`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/ai-settings/get(WorkspaceAiSettings_get)`.
@@ -2779,7 +2786,7 @@ extension APIProtocol {
     }
     /// Save the own AI provider of a workspace
     ///
-    /// Only stored for now: AI requests of the workspace still go to the shared provider of the server. Without `apiKey` the stored key stays, for the same `baseUrl` only.
+    /// While `enabled`, this provider answers the AI requests of the workspace, and the shared one of the server never does. The search index still uses the shared embedding model. Without `apiKey` the stored key stays, for the same `baseUrl` only.
     ///
     /// - Remark: HTTP `PUT /api/workspaces/{slug}/ai-settings`.
     /// - Remark: Generated from `#/paths//api/workspaces/{slug}/ai-settings/put(WorkspaceAiSettings_save)`.
@@ -2803,6 +2810,21 @@ extension APIProtocol {
         headers: Operations.WorkspaceAiSettingsRemove.Input.Headers = .init()
     ) async throws -> Operations.WorkspaceAiSettingsRemove.Output {
         try await workspaceAiSettingsRemove(Operations.WorkspaceAiSettingsRemove.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Check the connection to the own AI provider of a workspace
+    ///
+    /// Sends one small request without any data of the workspace to the stored provider, switched on or not, and waits at most 15 seconds for its outcome. `error` is `null` when it works. Checks of one workspace at the same time share one request.
+    ///
+    /// - Remark: HTTP `POST /api/workspaces/{slug}/ai-settings/test`.
+    /// - Remark: Generated from `#/paths//api/workspaces/{slug}/ai-settings/test/post(WorkspaceAiSettings_test)`.
+    public func workspaceAiSettingsTest(
+        path: Operations.WorkspaceAiSettingsTest.Input.Path,
+        headers: Operations.WorkspaceAiSettingsTest.Input.Headers = .init()
+    ) async throws -> Operations.WorkspaceAiSettingsTest.Output {
+        try await workspaceAiSettingsTest(Operations.WorkspaceAiSettingsTest.Input(
             path: path,
             headers: headers
         ))

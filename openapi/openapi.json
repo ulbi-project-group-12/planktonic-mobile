@@ -16542,7 +16542,7 @@
     },
     "/api/workspaces/{slug}/ai-settings": {
       "get": {
-        "description": "Only stored for now: AI requests of the workspace still go to the shared provider of the server.",
+        "description": "While `enabled`, this provider answers the AI requests of the workspace, and the shared one of the server never does. The search index still uses the shared embedding model.",
         "operationId": "WorkspaceAiSettings_get",
         "parameters": [
           {
@@ -16602,6 +16602,23 @@
                           "type": "string",
                           "format": "uuid",
                           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        "lastCheckedAt": {
+                          "nullable": true,
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
+                        "lastCheckError": {
+                          "nullable": true,
+                          "type": "string",
+                          "enum": [
+                            "ai.provider_unauthorized",
+                            "ai.provider_unreachable",
+                            "ai.provider_model_not_found",
+                            "ai.provider_timeout",
+                            "ai.provider_refused"
+                          ]
                         }
                       },
                       "required": [
@@ -16612,7 +16629,9 @@
                         "enabled",
                         "dailyTokenBudget",
                         "rpmLimit",
-                        "version"
+                        "version",
+                        "lastCheckedAt",
+                        "lastCheckError"
                       ],
                       "additionalProperties": false
                     }
@@ -16811,7 +16830,7 @@
         ]
       },
       "put": {
-        "description": "Only stored for now: AI requests of the workspace still go to the shared provider of the server. Without `apiKey` the stored key stays, for the same `baseUrl` only.",
+        "description": "While `enabled`, this provider answers the AI requests of the workspace, and the shared one of the server never does. The search index still uses the shared embedding model. Without `apiKey` the stored key stays, for the same `baseUrl` only.",
         "operationId": "WorkspaceAiSettings_save",
         "parameters": [
           {
@@ -16930,6 +16949,23 @@
                           "type": "string",
                           "format": "uuid",
                           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        "lastCheckedAt": {
+                          "nullable": true,
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
+                        "lastCheckError": {
+                          "nullable": true,
+                          "type": "string",
+                          "enum": [
+                            "ai.provider_unauthorized",
+                            "ai.provider_unreachable",
+                            "ai.provider_model_not_found",
+                            "ai.provider_timeout",
+                            "ai.provider_refused"
+                          ]
                         }
                       },
                       "required": [
@@ -16940,7 +16976,9 @@
                         "enabled",
                         "dailyTokenBudget",
                         "rpmLimit",
-                        "version"
+                        "version",
+                        "lastCheckedAt",
+                        "lastCheckError"
                       ],
                       "additionalProperties": false
                     }
@@ -17415,6 +17453,324 @@
           }
         ],
         "summary": "Remove the own AI provider of a workspace and its access key",
+        "tags": [
+          "WorkspaceAiSettings"
+        ]
+      }
+    },
+    "/api/workspaces/{slug}/ai-settings/test": {
+      "post": {
+        "description": "Sends one small request without any data of the workspace to the stored provider, switched on or not, and waits at most 15 seconds for its outcome. `error` is `null` when it works. Checks of one workspace at the same time share one request.",
+        "operationId": "WorkspaceAiSettings_test",
+        "parameters": [
+          {
+            "name": "slug",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Outcome of the check",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "nullable": true,
+                      "type": "string",
+                      "enum": [
+                        "ai.provider_unauthorized",
+                        "ai.provider_unreachable",
+                        "ai.provider_model_not_found",
+                        "ai.provider_timeout",
+                        "ai.provider_refused"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid workspace slug",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "statusCode": {
+                      "type": "number",
+                      "enum": [
+                        400
+                      ]
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "validation.failed"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "issues": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          },
+                          "code": {
+                            "$ref": "#/components/schemas/ErrorCode"
+                          },
+                          "params": {
+                            "allOf": [
+                              {
+                                "$ref": "#/components/schemas/ErrorParams"
+                              }
+                            ]
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "path",
+                          "code",
+                          "message"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "statusCode",
+                    "code",
+                    "message",
+                    "issues"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "statusCode": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "code": {
+                      "$ref": "#/components/schemas/ErrorCode"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "statusCode",
+                    "code",
+                    "message"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an owner or admin of the workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "statusCode": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "code": {
+                      "$ref": "#/components/schemas/ErrorCode"
+                    },
+                    "params": {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/ErrorParams"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "statusCode",
+                    "code",
+                    "message",
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "statusCode": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "code": {
+                      "$ref": "#/components/schemas/ErrorCode"
+                    },
+                    "params": {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/ErrorParams"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "statusCode",
+                    "code",
+                    "message",
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No provider is stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "statusCode": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "code": {
+                      "$ref": "#/components/schemas/ErrorCode"
+                    },
+                    "params": {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/ErrorParams"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "statusCode",
+                    "code",
+                    "message",
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many checks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RateLimitedResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This server takes no provider of a workspace, the AI is switched off, or the check could not be started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "statusCode": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "code": {
+                      "$ref": "#/components/schemas/ErrorCode"
+                    },
+                    "params": {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/ErrorParams"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "statusCode",
+                    "code",
+                    "message",
+                    "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Check the connection to the own AI provider of a workspace",
         "tags": [
           "WorkspaceAiSettings"
         ]
@@ -21236,12 +21592,30 @@
                   "description": {
                     "type": "string",
                     "maxLength": 1000
+                  },
+                  "expected": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "minItems": 1,
+                        "maxItems": 10,
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "description": {
+                        "minItems": 1,
+                        "maxItems": 10,
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "additionalProperties": false
                   }
                 },
-                "required": [
-                  "name",
-                  "description"
-                ],
                 "additionalProperties": false
               }
             }
@@ -21453,6 +21827,82 @@
                     "code",
                     "message",
                     "error"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A field holds neither an expected value nor the new one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "statusCode": {
+                      "type": "number",
+                      "enum": [
+                        409
+                      ]
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "project.version_conflict"
+                      ]
+                    },
+                    "params": {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/ErrorParams"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "project": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "key": {
+                          "type": "string",
+                          "pattern": "^[A-Z][A-Z0-9]{1,9}$"
+                        },
+                        "description": {
+                          "type": "string"
+                        },
+                        "canCreateChannel": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "name",
+                        "key",
+                        "description",
+                        "canCreateChannel"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "statusCode",
+                    "code",
+                    "message",
+                    "error",
+                    "project"
                   ],
                   "additionalProperties": false
                 }
@@ -59101,6 +59551,7 @@
           "project.leave_forbidden",
           "project.already_member",
           "project.update_forbidden",
+          "project.version_conflict",
           "task.not_found",
           "task.read_forbidden",
           "task.write_forbidden",
@@ -59218,6 +59669,7 @@
           "ai.provider_unreachable",
           "ai.provider_model_not_found",
           "ai.provider_timeout",
+          "ai.provider_refused",
           "ai.own_provider_unavailable",
           "ai.provider_url_not_allowed",
           "ai.provider_key_required"
@@ -60072,7 +60524,12 @@
               "ai.provider_unauthorized",
               "ai.provider_unreachable",
               "ai.provider_model_not_found",
-              "ai.provider_timeout"
+              "ai.provider_timeout",
+              "ai.provider_refused",
+              "ai.token_budget_exhausted",
+              "ai.workspace_token_budget_exhausted",
+              "ai.daily_requests_exhausted",
+              "ai.workspace_daily_requests_exhausted"
             ]
           },
           "message": {
@@ -60909,7 +61366,12 @@
               "ai.provider_unauthorized",
               "ai.provider_unreachable",
               "ai.provider_model_not_found",
-              "ai.provider_timeout"
+              "ai.provider_timeout",
+              "ai.provider_refused",
+              "ai.token_budget_exhausted",
+              "ai.workspace_token_budget_exhausted",
+              "ai.daily_requests_exhausted",
+              "ai.workspace_daily_requests_exhausted"
             ]
           },
           "canGenerate": {

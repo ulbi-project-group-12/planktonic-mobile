@@ -342,7 +342,9 @@ src/main/kotlin/app/mobile/api/models/ProjectGetByKey200Response.kt
 src/main/kotlin/app/mobile/api/models/ProjectList200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/ProjectListMemberCandidates200ResponseInner.kt
 src/main/kotlin/app/mobile/api/models/ProjectListMembers200ResponseInner.kt
+src/main/kotlin/app/mobile/api/models/ProjectUpdate409Response.kt
 src/main/kotlin/app/mobile/api/models/ProjectUpdateRequest.kt
+src/main/kotlin/app/mobile/api/models/ProjectUpdateRequestExpected.kt
 src/main/kotlin/app/mobile/api/models/PushConfigResponse.kt
 src/main/kotlin/app/mobile/api/models/PushDevice.kt
 src/main/kotlin/app/mobile/api/models/PushSubscriptionRequest.kt
@@ -427,6 +429,7 @@ src/main/kotlin/app/mobile/api/models/WorkHoursSetRequestWorkHours.kt
 src/main/kotlin/app/mobile/api/models/WorkspaceAiSettingsGet200Response.kt
 src/main/kotlin/app/mobile/api/models/WorkspaceAiSettingsGet200ResponseOwn.kt
 src/main/kotlin/app/mobile/api/models/WorkspaceAiSettingsSaveRequest.kt
+src/main/kotlin/app/mobile/api/models/WorkspaceAiSettingsTest200Response.kt
 src/main/kotlin/app/mobile/api/models/WorkspaceCreate409Response.kt
 src/main/kotlin/app/mobile/api/models/WorkspaceCreateRequest.kt
 src/main/kotlin/app/mobile/api/models/WorkspaceGetBySlug200Response.kt

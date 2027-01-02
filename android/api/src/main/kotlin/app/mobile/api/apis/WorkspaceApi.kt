@@ -22,6 +22,7 @@ import app.mobile.api.models.ProjectGetByKey200Response
 import app.mobile.api.models.ProjectList200ResponseInner
 import app.mobile.api.models.ProjectListMemberCandidates200ResponseInner
 import app.mobile.api.models.ProjectListMembers200ResponseInner
+import app.mobile.api.models.ProjectUpdate409Response
 import app.mobile.api.models.ProjectUpdateRequest
 import app.mobile.api.models.WorkspaceCreate409Response
 import app.mobile.api.models.WorkspaceCreateRequest
@@ -253,6 +254,7 @@ interface WorkspaceApi {
      *  - 401: Authentication required
      *  - 403: Project update forbidden
      *  - 404: Project not found
+     *  - 409: A field holds neither an expected value nor the new one
      *
      * @param slug 
      * @param key 

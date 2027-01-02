@@ -487,6 +487,9 @@ enum class ErrorCode(val value: kotlin.String) {
     @SerialName(value = "project.update_forbidden")
     PROJECT_PERIOD_UPDATE_FORBIDDEN("project.update_forbidden"),
 
+    @SerialName(value = "project.version_conflict")
+    PROJECT_PERIOD_VERSION_CONFLICT("project.version_conflict"),
+
     @SerialName(value = "task.not_found")
     TASK_PERIOD_NOT_FOUND("task.not_found"),
 
@@ -837,6 +840,9 @@ enum class ErrorCode(val value: kotlin.String) {
 
     @SerialName(value = "ai.provider_timeout")
     AI_PERIOD_PROVIDER_TIMEOUT("ai.provider_timeout"),
+
+    @SerialName(value = "ai.provider_refused")
+    AI_PERIOD_PROVIDER_REFUSED("ai.provider_refused"),
 
     @SerialName(value = "ai.own_provider_unavailable")
     AI_PERIOD_OWN_PROVIDER_UNAVAILABLE("ai.own_provider_unavailable"),
