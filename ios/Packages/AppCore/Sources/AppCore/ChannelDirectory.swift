@@ -369,6 +369,8 @@ public final class ChannelDirectory {
         presence = requestTicket().map { WorkspacePresence(directory: self, ticket: $0) }
         search?.onRefused = workspaceRefused()
         search?.watch = refusalWatch
+        search?.clock = clock
+        search?.isConnected = isConnected
         if followsPresence { presence?.load() }
         loadedSlug = nil
         loadFailure = nil
@@ -830,6 +832,7 @@ public final class ChannelDirectory {
         connectLists()
         savedMessagesList?.connected()
         tasks?.connected()
+        search?.connected()
         for feed in feeds.values { feed.pins.connected(reads: feed.canSend) }
     }
 

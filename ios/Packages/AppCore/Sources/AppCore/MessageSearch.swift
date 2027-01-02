@@ -168,7 +168,9 @@ public final class MessageSearch {
     public private(set) var query = ""
     public private(set) var filters = SearchFilters()
     /// The loaded pages in the server's order; nil until the first answer of this search.
-    public private(set) var hits: [SearchHit]?
+    public private(set) var hits: [SearchHit]? {
+        didSet { if hits == nil { unconfirmedHits.settle() } }
+    }
     /// True when the first page came from the server's similarity fallback.
     public private(set) var approximate = false
     public private(set) var nextCursor: String?
@@ -177,7 +179,9 @@ public final class MessageSearch {
     public private(set) var loadFailure: WorkspaceFailure?
     /// The last "Show more" failed; the shown hits stay and the button is the retry.
     public private(set) var moreFailed = false
-    public private(set) var members: [SearchAuthor] = []
+    public private(set) var members: [SearchAuthor] = [] {
+        didSet { if members.isEmpty { unconfirmedMembers.settle() } }
+    }
     public private(set) var membersFailed = false
 
     public let workspaceSlug: String
@@ -203,6 +207,14 @@ public final class MessageSearch {
     @ObservationIgnored var onRefused: @MainActor (Int) -> Void = { _ in }
     /// While the workspace is refused nothing is asked for: no answer could show. `workspaceIsBack` asks then.
     @ObservationIgnored var watch = RefusalWatch()
+
+    @ObservationIgnored private var unconfirmedHits = UnconfirmedRows()
+    @ObservationIgnored private var unconfirmedMembers = UnconfirmedRows()
+    @ObservationIgnored var clock: any PauseClock = SystemPauseClock()
+    /// Without a connection no loss is heard.
+    @ObservationIgnored var isConnected: @MainActor () -> Bool = { true }
+    /// The pages that `hits` are of.
+    @ObservationIgnored private var pages = 0
 
     public init(client: Client, workspaceSlug: String, seen: @escaping @MainActor ([String]) -> Void = { _ in }) {
         self.client = client
@@ -278,15 +290,37 @@ public final class MessageSearch {
                 let answer = try await self.client.workspaceListMembers(path: .init(slug: self.workspaceSlug)).ok.body.json
                 guard started == self.membersGeneration, !self.retired else { return }
                 self.members = answer.map { SearchAuthor(id: $0.userId, name: $0.name) }
+                self.unconfirmedMembers.settle()
                 self.membersFailed = false
             } catch {
                 if ChannelDirectory.isRefusal(error) { self.onRefused(askedAt) }
                 guard started == self.membersGeneration, !self.retired else { return }
                 self.membersFailed = true
+                if self.unconfirmedMembers.failed(isConnected: self.isConnected()) { self.members = [] }
             }
         }
         membersTask = task
         return task
+    }
+
+    /// The hits of before a connect may name what was lost since (`UnconfirmedRows`), and so may the people. Both are read
+    /// again, the hits with as many pages as there were or were asked for. What is typed and picked stays.
+    func connected() {
+        // `workspaceIsBack` asks for those of a refused one.
+        guard !retired, !watch.isRefused() else { return }
+        if membersTask != nil {
+            _ = unconfirmedMembers.connected(hasRows: !members.isEmpty, on: clock) { [weak self] in self?.members = [] }
+            loadMembers()
+        }
+        guard !query.isEmpty else { return }
+        _ = unconfirmedHits.connected(hasRows: hits != nil, on: clock) { [weak self] in self?.takeOut() }
+        readPages(pages + (loadingMore ? 1 : 0))
+    }
+
+    /// No read has confirmed the hits. One that is out brings them back: it has not failed.
+    private func takeOut(_ failure: WorkspaceFailure? = nil) {
+        (hits, nextCursor, approximate, moreFailed, pages) = (nil, nil, false, false, 0)
+        loadFailure = failure
     }
 
     /// Channels the user can no longer read (`channel:removed`): their hits go, and an answer
@@ -355,17 +389,19 @@ public final class MessageSearch {
     func settle() async { await searchTask?.value }
 
     private func beginSearch() -> Task<Void, Never>? {
+        takeOut()
+        return readPages(1)
+    }
+
+    /// From the first one. The hits there are stay until they have come.
+    @discardableResult
+    private func readPages(_ count: Int) -> Task<Void, Never>? {
         generation += 1
         let started = generation
         searchTask?.cancel()
         moreTask?.cancel()
         forgottenChannels = []
-        hits = nil
-        approximate = false
-        nextCursor = nil
-        loadFailure = nil
-        moreFailed = false
-        loadingMore = false
+        (loadingMore, moreFailed, loadFailure) = (false, false, nil)
         guard !watch.isRefused() else {
             loadFailure = .workspaceNotFound
             return nil
@@ -374,28 +410,36 @@ public final class MessageSearch {
         let query = query
         let filters = filters
         let task = Task<Void, Never> {
-            await self.runFirstPage(generation: started, query: query, filters: filters)
+            await self.runPages(count, generation: started, query: query, filters: filters)
         }
         searchTask = task
         return task
     }
 
-    private func runFirstPage(generation started: Int, query: String, filters: SearchFilters) async {
+    private func runPages(_ count: Int, generation started: Int, query: String, filters: SearchFilters) async {
         defer {
             if started == generation { loading = false }
         }
         guard !retired else { return }
         do {
-            let page = try await page(query, cursor: nil, filters: filters)
+            let first = try await page(query, cursor: nil, filters: filters)
+            var (found, cursor, read) = (first.items.compactMap(Self.hit), first.nextCursor, 1)
+            while read < count, let next = cursor, started == generation {
+                let page = try await page(query, cursor: next, filters: filters)
+                found = Self.appending(page.items.compactMap(Self.hit), to: found)
+                (cursor, read) = (page.nextCursor, read + 1)
+            }
             guard started == generation, !retired else { return }
-            hits = page.items.compactMap(Self.hit).filter(admits)
-            approximate = page.approximate
-            nextCursor = page.nextCursor
+            hits = found.filter(admits)
+            unconfirmedHits.settle()
+            approximate = first.approximate
+            (nextCursor, pages) = (cursor, read)
             loadFailure = nil
             moreFailed = false
         } catch {
             guard started == generation, !retired else { return }
-            loadFailure = WorkspaceFailure(error)
+            // Hits that are still there are of before a connect.
+            takeOut(WorkspaceFailure(error))
         }
     }
 
@@ -410,11 +454,12 @@ public final class MessageSearch {
             let page = try await page(query, cursor: cursor, filters: filters)
             guard started == generation, !retired else { return }
             hits = Self.appending(page.items.compactMap(Self.hit).filter(admits), to: hits ?? [])
-            nextCursor = page.nextCursor
+            (nextCursor, pages) = (page.nextCursor, pages + 1)
             moreFailed = false
         } catch {
             guard started == generation, !retired else { return }
             moreFailed = true
+            if unconfirmedHits.failed(isConnected: isConnected()) { takeOut(WorkspaceFailure(error)) }
         }
     }
 

@@ -12,9 +12,13 @@ enum ReconnectList: CaseIterable, Sendable {
     case myTasks, mentions
     /// The list of a project.
     case tasks
+    /// The found messages, and the people of the author filter.
+    case search, authors
 
     /// Those that a failed read without a connection takes away. What the phone knows of the chats has to do then.
     static let withoutChats = allCases.filter { $0 != .chats }
+    /// Those that stay on screen while the reader has them read again.
+    static let refreshed = allCases.filter { $0 != .search }
 
     /// Part of the request line of its own read.
     var request: String {
@@ -25,6 +29,8 @@ enum ReconnectList: CaseIterable, Sendable {
         case .myTasks: "/team/my-tasks"
         case .mentions: "/team/my-mentions"
         case .tasks: "/projects/BE/tasks"
+        case .search: "/team/search"
+        case .authors: "/team/members"
         }
     }
 
@@ -37,6 +43,9 @@ enum ReconnectList: CaseIterable, Sendable {
         case .chats:
             #"[{"channelId":"\#(World.direct)","peer":{"userId":"\#(World.grace)","name":"Grace","active":true},"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#
         case .myTasks: #"[{\#(Self.task),"project":{"key":"BE","name":"Backend"}}]"#
+        case .search:
+            #"{"items":[{"id":"\#(Self.messageID)","seq":"1","channel":{"id":"\#(World.general)","name":"general","type":"PUBLIC","projectKey":"BE"},"author":{"id":"\#(World.grace)","name":"Grace"},"createdAt":"2026-12-10T10:00:00.000Z","editedAt":null,"text":"secret","fragments":[]}],"nextCursor":null,"approximate":false}"#
+        case .authors: #"[{"userId":"\#(World.grace)","name":"Grace","role":"MEMBER"}]"#
         case .tasks:
             #"[{\#(Self.task),"description":"","author":{"id":"\#(World.grace)","name":"Grace"},"assignee":null,"version":1,"createdAt":"2026-12-10T10:00:00.000Z","blockedReason":null}]"#
         case .mentions:
@@ -57,7 +66,7 @@ enum ReconnectList: CaseIterable, Sendable {
     var events: [String] {
         let edited = OutboxServer.wire(Self.row).replacingOccurrences(of: #""version":1"#, with: #""version":2"#)
         return switch self {
-        case .saved, .mentions: [#"["message:updated",{"message":\#(edited)}]"#]
+        case .saved, .mentions, .search, .authors: [#"["message:updated",{"message":\#(edited)}]"#]
         case .myTasks, .tasks: [Self.taskEvent]
         case .pins: [#"["message:updated",{"message":\#(edited)}]"#, #"["pin:added",{"pin":\#(Self.pin)}]"#]
         case .chats: [#"["message:new",{"message":\#(OutboxServer.wire(Self.row))}]"#]
@@ -129,6 +138,10 @@ final class ReconnectWorld {
             await app.feed().beginVisit(unread: nil)
         case .myTasks, .mentions: await directory.tasks?.myWork.refresh().value
         case .tasks: await directory.tasks?.readList("BE").value
+        case .search:
+            directory.search?.text = "secret"
+            await directory.search?.submit()?.value
+        case .authors: await directory.search?.loadMembers()?.value
         }
     }
 
@@ -141,6 +154,8 @@ final class ReconnectWorld {
         case .myTasks: await directory.tasks?.myWork.readTasks().value
         case .mentions: await directory.tasks?.myWork.readMentions().value
         case .tasks: await directory.tasks?.readList("BE").value
+        case .search: await directory.search?.retry()?.value
+        case .authors: await directory.search?.loadMembers()?.value
         }
     }
 
@@ -154,6 +169,8 @@ final class ReconnectWorld {
         case .myTasks: directory.tasks?.myWork.groups.map { !$0.isEmpty }
         case .mentions: directory.tasks?.myWork.shownMentions.map { !$0.isEmpty }
         case .tasks: directory.tasks?.rows("BE").map { !$0.isEmpty }
+        case .search: directory.search?.hits.map { !$0.isEmpty }
+        case .authors: directory.search?.members.isEmpty == false ? true : nil
         }
     }
 
@@ -165,6 +182,8 @@ final class ReconnectWorld {
         case .myTasks: directory.tasks?.myWork.tasksFailure != nil
         case .mentions: directory.tasks?.myWork.mentionsFailure != nil
         case .tasks: directory.tasks?.lists["BE"]?.failure != nil
+        case .search: directory.search?.loadFailure != nil
+        case .authors: directory.search?.membersFailed == true
         }
     }
 
@@ -241,9 +260,9 @@ struct ReconnectListsTests {
         await world.pass(.seconds(2))
         #expect(world.shows(list) == nil)
         await new.release.raise()
-        // Whoever waited for the old one has waited for this. The chats tell their callers that another load is out.
+        // Whoever waited for the old one has waited for this. Of the chats, the search and its people nobody waits so.
         await pull.value
-        if list == .chats { #expect(await until { world.shows(list) == true }) }
+        if [.chats, .search, .authors].contains(list) { #expect(await until { world.shows(list) == true }) }
         #expect(world.shows(list) == true)
     }
 
@@ -275,7 +294,7 @@ struct ReconnectListsTests {
     }
 
     /// With a connection that was not lost since, a failed refresh takes nothing.
-    @Test(arguments: ReconnectList.allCases) func aFailedRefreshOfConfirmedRowsKeepsThem(list: ReconnectList) async {
+    @Test(arguments: ReconnectList.refreshed) func aFailedRefreshOfConfirmedRowsKeepsThem(list: ReconnectList) async {
         let world = await ReconnectWorld.showing(list)
         await world.answer(list, 500)
         await world.press(list)
@@ -454,5 +473,57 @@ struct ReconnectListsTests {
         #expect(await world.connect())
         #expect(await until { world.shows(.tasks) == nil && world.hasFailed(.tasks) })
         #expect(tasks.item(route)?.title == "secret")
+    }
+
+    /// As many pages are read again as there were, with one that was on its way. What is typed stays.
+    @Test func aConnectReadsTheSamePagesOfASearch() async throws {
+        let world = await ReconnectWorld.showing(.search)
+        let search = try #require(world.directory.search)
+        let second = ReconnectList.search.answer.replacingOccurrences(of: "c10000000001", with: "c10000000002")
+        func next(_ answer: String, _ cursor: String) -> String {
+            answer.replacingOccurrences(of: #""nextCursor":null"#, with: #""nextCursor":"\#(cursor)""#)
+        }
+        await world.server.unstub()
+        await world.server.stub("cursor=c1", 200, next(second, "c2"), always: true)
+        await world.server.stub("/team/search", 200, next(ReconnectList.search.answer, "c1"), always: true)
+        await search.retry()?.value
+        let held = await world.server.gate("cursor=c1")
+        let more = search.loadMore()
+        #expect(await until { await held.arrived.raised > 0 })
+        search.text = "another"
+        #expect(await world.connect())
+        #expect(await until { search.hits?.count == 2 && !search.loading })
+        #expect(search.nextCursor == "c2" && search.text == "another" && search.query == "secret" && !search.loadingMore)
+        await held.release.raise()
+        await more?.value
+        #expect(search.hits?.count == 2)
+    }
+
+    /// Without a connection an older page that fails takes the rest along.
+    @Test func aFailedPageOfASearchWithoutAConnectionTakesTheHits() async throws {
+        let world = await ReconnectWorld.showing(.search)
+        let search = try #require(world.directory.search)
+        await world.server.unstub()
+        await world.server.stub("cursor=c1", OutboxServer.offline, "{}", always: true)
+        await world.server.stub(
+            "/team/search", 200,
+            ReconnectList.search.answer.replacingOccurrences(of: #""nextCursor":null"#, with: #""nextCursor":"c1""#), always: true)
+        await search.retry()?.value
+        await search.loadMore()?.value
+        #expect(search.hits?.count == 1 && search.moreFailed)
+        await world.disconnect()
+        await search.loadMore()?.value
+        #expect(search.hits == nil && search.loadFailure != nil && !search.moreFailed)
+    }
+
+    /// Nothing was searched for, so a connect asks for nothing.
+    @Test func aConnectStartsNoSearch() async {
+        let world = await ReconnectWorld.showing(.tasks)
+        world.directory.search?.text = "half a word"
+        #expect(await world.connect())
+        #expect(await until { world.realtime.state == .connected })
+        #expect(await world.reads(.search) == 0)
+        #expect(await world.reads(.authors) == 0)
+        #expect(world.directory.search?.text == "half a word")
     }
 }
