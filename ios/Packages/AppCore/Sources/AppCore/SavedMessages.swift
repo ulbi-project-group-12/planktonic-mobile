@@ -596,12 +596,12 @@ public final class SavedMessagesList {
         for run in runs.values { run.cancel() }
         refetch()
         // They were cancelled with the first page.
-        if names.isEmpty, rows != nil { Task { await loadNames() } }
+        if names.isEmpty, rows != nil || loadedPages > 1 { Task { await loadNames() } }
     }
 
     /// No read has confirmed the rows. One that is out brings them back.
     private func takeOut(_ failure: WorkspaceFailure? = nil) {
-        (rows, nextCursor, loadedPages, moreFailed) = (nil, nil, 0, false)
+        (rows, nextCursor, moreFailed) = (nil, nil, false)
         // Nothing is on its way that would end a spinner.
         if !loading, loadFailure == nil { loadFailure = failure ?? .unavailable }
     }
@@ -664,7 +664,8 @@ public final class SavedMessagesList {
         defer { if started == generation { loadingMore = false } }
         do {
             let page = try await page(.init(cursor: cursor))
-            guard started == generation, !retired else { return }
+            // `takeOut` may have taken the rows that this page follows.
+            guard started == generation, !retired, nextCursor == cursor else { return }
             let older = liveAdjusted(page.items, readAt: readAt)
             rows = Self.appending(older, to: rows ?? [])
             for item in older { askedAt[item.id] = readAt }
@@ -674,7 +675,7 @@ public final class SavedMessagesList {
         } catch {
             pause.hold(after: error, on: clock)
             if refuse(error, readAt: readAt), started == generation { loadFailure = WorkspaceFailure(error) }
-            guard started == generation, !retired, !isCancellation(error) else { return }
+            guard started == generation, !retired, nextCursor == cursor, !isCancellation(error) else { return }
             moreFailed = true
             if unconfirmed.failed(isConnected: isConnected()) { takeOut(WorkspaceFailure(error)) }
         }
@@ -687,7 +688,8 @@ public final class SavedMessagesList {
 
     private func catchUp(isAutomatic: Bool) async {
         guard !retired else { return }
-        if rows == nil {
+        // Rows that `takeOut` took away come back with all their pages.
+        if rows == nil, loadedPages < 2 {
             await run { await self.loadFirst(isAutomatic: isAutomatic) }
         } else {
             await run { await self.refreshLoadedPages(isAutomatic: isAutomatic) }

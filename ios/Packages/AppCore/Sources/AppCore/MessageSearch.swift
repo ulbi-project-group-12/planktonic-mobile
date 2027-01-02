@@ -213,7 +213,7 @@ public final class MessageSearch {
     @ObservationIgnored var clock: any PauseClock = SystemPauseClock()
     /// Without a connection no loss is heard.
     @ObservationIgnored var isConnected: @MainActor () -> Bool = { true }
-    /// The pages that `hits` are of.
+    /// The pages that `hits` are of, or are to be of once they are read: a connect asks for as many again.
     @ObservationIgnored private var pages = 0
 
     public init(client: Client, workspaceSlug: String, seen: @escaping @MainActor ([String]) -> Void = { _ in }) {
@@ -318,7 +318,7 @@ public final class MessageSearch {
 
     /// No read has confirmed the hits. One that is out brings them back: it has not failed.
     private func takeOut(_ failure: WorkspaceFailure? = nil) {
-        (hits, nextCursor, approximate, moreFailed, pages) = (nil, nil, false, false, 0)
+        (hits, nextCursor, approximate, moreFailed) = (nil, nil, false, false)
         loadFailure = failure
     }
 
@@ -397,6 +397,7 @@ public final class MessageSearch {
     private func readPages(_ count: Int) -> Task<Void, Never>? {
         generation += 1
         let started = generation
+        pages = count
         searchTask?.cancel()
         moreTask?.cancel()
         forgottenChannels = []

@@ -6,7 +6,8 @@ import Foundation
 /// The events of a stretch without a connection are missed, and one of them may have said that the reader lost what the rows
 /// name. So from a connect on only a whole read that was asked for after it confirms them. Rows on screen stay for `limit`
 /// at most, counted from the first connect since the last good read, so a healthy read changes nothing unseen. They go at
-/// once when that read fails or nobody looks. Without a connection they stay until a read fails.
+/// once when that read fails, or when the list knows that nobody looks (`isShown`: only the pins do; the others keep them
+/// as long as if they were on screen). Without a connection they stay until a read fails.
 ///
 /// Each list owns one and asks it in its own isolation. What goes is gone for the list: no live event has anything to bring
 /// back, and the next good read does.

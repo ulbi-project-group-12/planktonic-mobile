@@ -145,7 +145,8 @@ public final class MyWorkStore {
     @ObservationIgnored private var mentionsRun: Task<Void, Never>?
     @ObservationIgnored private var mentionsWanted = false
     @ObservationIgnored private var moreWanted = false
-    /// The pages on screen: a refresh reads as many again, so no row loses its place.
+    /// The pages on screen: a refresh reads as many again, so no row loses its place. Rows that `UnconfirmedRows` took away
+    /// come back with all of them.
     @ObservationIgnored private var pages = 0
 
     init(directory: ChannelDirectory, ticket: ChannelDirectory.RequestTicket) {
@@ -231,6 +232,8 @@ public final class MyWorkStore {
         let run = Task { [weak self, connects] in
             repeat {
                 guard let self else { return }
+                // It may have been replaced before it began.
+                guard self.connects == connects else { break }
                 self.tasksWanted = false
                 await self.performTasks()
                 guard self.connects == connects else { break }
@@ -350,7 +353,7 @@ public final class MyWorkStore {
 
     private func takeOutMentions(_ failure: TaskFailure? = nil) {
         (mentions, mentionsFailure, mentionsAreCut) = (nil, failure, false)
-        (nextCursor, pages, moreFailed) = (nil, 0, false)
+        (nextCursor, moreFailed) = (nil, false)
     }
 
     private var isConnected: Bool { directory?.isOffline == false }

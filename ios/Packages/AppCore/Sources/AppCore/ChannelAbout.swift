@@ -208,6 +208,8 @@ public final class ChannelAbout: Identifiable {
     private func readAll(_ turn: Int) async {
         var refusedOnce = false
         repeat {
+            // It may have been replaced before it began.
+            guard turn == self.turn else { break }
             readAgain = false
             let refused = await read()
             // The rights went between the two answers: who is what now is asked for once more.
@@ -215,7 +217,7 @@ public final class ChannelAbout: Identifiable {
                 refusedOnce = true
                 readAgain = true
             }
-        } while readAgain && isLive && turn == self.turn
+        } while readAgain && isLive
         guard turn == self.turn else { return await reading?.value ?? () }
         reading = nil
         settle()

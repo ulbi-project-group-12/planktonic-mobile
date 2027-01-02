@@ -1316,6 +1316,11 @@ public final class NewTask: Identifiable {
     /// The projects are being read again, and none is picked yet.
     public var isLoadingProjects: Bool { source?.directory.listsAreHidden == true && offeredProjects.isEmpty }
 
+    /// Why they could not be read.
+    public var projectsFailure: WorkspaceFailure? { isLoadingProjects ? source?.directory.loadFailure : nil }
+
+    public func reloadProjects() async { await source?.directory.reload() }
+
     public func pick(_ projectKey: String?) {
         guard source != nil, !isLocked, projectKey != picked else { return }
         picked = projectKey

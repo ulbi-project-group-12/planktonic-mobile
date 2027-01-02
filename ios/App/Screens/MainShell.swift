@@ -407,6 +407,7 @@ private struct ChannelListColumn: View {
             } else {
                 if let failure = directory.visibleLoadFailure {
                     WorkspaceFailureText(failure: failure)
+                    if directory.listsAreHidden { Button("Try again") { Task { await reload() } } }
                 }
                 // The workspace's saved messages (UL-605), above the channels as in the web's sidebar.
                 Section {
@@ -461,10 +462,11 @@ private struct ChannelListColumn: View {
             SavedMessagesSheet(directory: directory, navigation: navigation, user: user).coversFeed(navigation)
         }
         .refreshable { await reload() }
-        // Not over a channel that covers the list.
+        // Not under a channel or a sheet: those that show the lists say it themselves.
         .announcing(
             hiddenListsOf: directory,
-            isShown: navigation.section == .chats && (!showsWorkspaceSwitcher || navigation.channelID == nil))
+            isShown: navigation.section == .chats && !navigation.feedIsCovered
+                && (!showsWorkspaceSwitcher || navigation.channelID == nil))
         .toolbar {
             if showsWorkspaceSwitcher {
                 ToolbarItem(placement: .topBarLeading) {

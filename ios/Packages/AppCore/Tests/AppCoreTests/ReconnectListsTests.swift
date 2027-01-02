@@ -307,7 +307,7 @@ struct ReconnectListsTests {
         await world.answer(.chats, 200)
         let new = await world.server.gate(ReconnectList.chats.request)
         await old.release.raise()
-        for _ in 0..<turns { await Task.yield() }
+        for _ in 0..<turns { usleep(100); await Task.yield() }
         world.directory.noteConnected()
         #expect(await until { await new.arrived.raised > 0 })
         #expect(world.shows(.chats) == true)
@@ -478,8 +478,13 @@ struct ReconnectListsTests {
         #expect(await world.connect())
         #expect(await until { world.directory.listsAreHidden })
         #expect(task.projectKey == "BE" && task.offeredProjects.map(\.key) == ["BE"] && !task.isLoadingProjects)
+        // The form goes on, so nothing is said.
+        #expect(task.projectsFailure == nil)
         task.pick(nil)
-        #expect(task.offeredProjects.isEmpty && task.isLoadingProjects)
+        #expect(task.offeredProjects.isEmpty && task.isLoadingProjects && task.projectsFailure != nil)
+        await world.answer(.chats, 200)
+        await task.reloadProjects()
+        #expect(task.offeredProjects.map(\.key) == ["BE"] && !task.isLoadingProjects && task.projectsFailure == nil)
     }
 
     /// The phone knows its chats without a connection, and a failed load does not take them.
@@ -798,5 +803,126 @@ struct ReconnectListsTests {
         #expect(await world.connect())
         #expect(await until { about.members == nil && about.loadFailed })
         #expect(about.joinedMeanwhile.map(\.recipientName) == ["Linus"])
+    }
+
+    /// Two connects in one turn: the read of the first is cancelled before it has left. That is no failure.
+    @Test(arguments: ReconnectList.allCases) func aReadThatHasNotLeftSaysNothing(list: ReconnectList) async {
+        let world = await ReconnectWorld.showing(list)
+        // Each has its own, should the first one leave all the same.
+        let (one, other) = (await world.server.gate(list.request), await world.server.gate(list.request))
+        world.directory.noteConnected()
+        world.directory.noteConnected()
+        #expect(await until { await one.arrived.raised > 0 })
+        await quiet(rounds: 30)
+        #expect(world.shows(list) == true && !world.hasFailed(list))
+        await one.release.raise()
+        await other.release.raise()
+        await quiet(rounds: 30)
+        #expect(world.shows(list) == true && !world.hasFailed(list))
+    }
+
+    /// Two pages of a list, each with a row of its own.
+    private func twoPages(of list: ReconnectList) async -> ReconnectWorld {
+        let world = await ReconnectWorld.showing(list)
+        let second = list.answer.replacingOccurrences(of: "c10000000001", with: "c10000000002")
+            .replacingOccurrences(of: "a000-000000000002", with: "a000-000000000003")
+        await world.server.unstub()
+        await world.server.stub("cursor=c1", 200, second, always: true)
+        await world.server.stub(
+            list.request, 200, list.answer.replacingOccurrences(of: #""nextCursor":null"#, with: #""nextCursor":"c1""#),
+            always: true)
+        await world.press(list)
+        return world
+    }
+
+    private func older(_ list: ReconnectList, _ world: ReconnectWorld) async {
+        switch list {
+        case .saved: await world.directory.savedMessagesList?.loadMore()
+        case .mentions: await world.directory.tasks?.myWork.showOlder().value
+        default: await world.directory.search?.loadMore()?.value
+        }
+    }
+
+    private func rows(_ list: ReconnectList, _ world: ReconnectWorld) -> Int? {
+        switch list {
+        case .saved: world.directory.savedMessagesList?.items?.count
+        case .mentions: world.directory.tasks?.myWork.mentions?.count
+        default: world.directory.search?.hits?.count
+        }
+    }
+
+    /// The rows go after two seconds. They come back with all their pages, by the read that is out or by one of the next connect.
+    @Test(arguments: [ReconnectList.saved, .mentions, .search], [false, true]) func allPagesComeBack(
+        list: ReconnectList, again: Bool
+    ) async {
+        let world = await twoPages(of: list)
+        await older(list, world)
+        #expect(rows(list, world) == 2)
+        let own = await world.server.gate(list.request)
+        #expect(await world.connect())
+        #expect(await until { await own.arrived.raised > 0 })
+        await world.pass(.seconds(2))
+        #expect(world.shows(list) == nil)
+        if again { #expect(await world.connect()) }
+        await own.release.raise()
+        #expect(await until { world.shows(list) == true })
+        await quiet(rounds: 30)
+        #expect(rows(list, world) == 2)
+    }
+
+    /// "Show more" was pressed, and the connection comes back twice before the page does.
+    @Test(arguments: [ReconnectList.mentions, .search]) func aPressForMoreOutlivesTwoConnects(list: ReconnectList) async {
+        let world = await twoPages(of: list)
+        let page = await world.server.gate("cursor=c1")
+        let press = Task { await older(list, world) }
+        #expect(await until { await page.arrived.raised > 0 })
+        let own = await world.server.gate(list.request)
+        #expect(await world.connect())
+        #expect(await until { await own.arrived.raised > 0 })
+        #expect(await world.connect())
+        #expect(await until { rows(list, world) == 2 })
+        await own.release.raise()
+        await page.release.raise()
+        await press.value
+        #expect(rows(list, world) == 2)
+    }
+
+    /// During a pause of the server only the reader's press goes out. Its older page cannot bring back a list that has gone.
+    @Test(arguments: [200, 500]) func anOlderPageBringsNoListBack(status: Int) async throws {
+        let world = await twoPages(of: .saved)
+        let list = try #require(world.directory.savedMessagesList)
+        if status != 200 {
+            await world.server.unstub()
+            await world.server.stub("cursor=c1", status, "{}", always: true)
+        }
+        let random = world.app.feed(World.random)
+        await world.server.stub(
+            "/channels/\(World.random)/saved-messages", 429, #"{"statusCode":429,"message":"Too many","retryAfterMs":60000}"#)
+        await random.saved.load()
+        #expect(await world.connect())
+        let page = await world.server.gate("cursor=c1")
+        let press = Task { await list.loadMore() }
+        #expect(await until { await page.arrived.raised > 0 })
+        await world.pass(.seconds(2))
+        #expect(world.shows(.saved) == nil)
+        await page.release.raise()
+        await press.value
+        #expect(world.shows(.saved) == nil && !list.moreFailed && !list.hasMore)
+    }
+
+    /// The lists of the workspace have never come, and the reader has written to somebody new: that row is as old as others.
+    @Test func aConversationWithoutListsIsHiddenToo() async {
+        let world = await ReconnectWorld.showing(.chats)
+        await world.server.failLists(true)
+        await world.directory.load(workspace: "side")
+        world.directory.noteOpened(
+            Conversation(id: World.direct, people: ["Grace"], isGroup: false, active: true), members: [])
+        #expect(world.directory.loadedSlug == nil && world.directory.shownConversations.count == 1)
+        world.directory.noteConnected()
+        #expect(await until { world.directory.listsAreHidden && world.directory.visibleLoadFailure != nil })
+        #expect(world.directory.shownConversations.isEmpty && world.directory.title(for: World.direct) == "Grace")
+        await world.server.failLists(false)
+        await world.directory.reload()
+        #expect(!world.directory.listsAreHidden)
     }
 }

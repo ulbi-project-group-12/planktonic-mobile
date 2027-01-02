@@ -1766,7 +1766,8 @@ public final class ChannelDirectory {
 
     private func connectLists() {
         guard let slug = workspaceSlug else { return }
-        _ = unconfirmed.connected(hasRows: loadedSlug == slug && !listsAreHidden, on: clock) { [weak self] in
+        // A conversation can be here without any lists (`noteOpened`).
+        _ = unconfirmed.connected(hasRows: (loadedSlug == slug || !isEmpty) && !listsAreHidden, on: clock) { [weak self] in
             self?.hideLists()
         }
         connectLoad?.task.cancel()

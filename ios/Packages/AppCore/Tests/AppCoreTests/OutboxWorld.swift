@@ -746,6 +746,8 @@ private struct LifeTransport: ClientTransport {
     func send(
         _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String
     ) async throws -> (HTTPResponse, HTTPBody?) {
+        // As the real one: nothing leaves for a task that is cancelled.
+        try Task.checkCancellation()
         var data = Data()
         if let body { data = try await Data(collecting: body, upTo: 1 << 20) }
         // Two steps of their own: the request leaves, the answer comes. The rest only reads.
