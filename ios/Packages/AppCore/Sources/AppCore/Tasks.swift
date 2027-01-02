@@ -268,6 +268,10 @@ public final class TaskStore {
     @ObservationIgnored private var ownLists = 0
     @ObservationIgnored private var returns: [String: Int] = [:]
     @ObservationIgnored private var reading: [Read: Task<Void, Never>] = [:]
+    /// The last one started of each: another one in its place ends it.
+    @ObservationIgnored private var turns: [Read: Int] = [:]
+    /// By project key, for `lists`.
+    @ObservationIgnored private var unconfirmed: [String: UnconfirmedRows] = [:]
     @ObservationIgnored private var wanted: Set<Read> = []
     @ObservationIgnored private var retired = false
     /// The channels lost so far (lowercased ids) and when, counted: a card asked before says nothing of
@@ -671,11 +675,33 @@ public final class TaskStore {
 
     private var shownRoutes: Set<TaskRoute> { Set(shown.values.map(\.route)) }
 
-    /// After a reconnect: what was missed is unknown.
-    func refresh() {
+    /// The socket is connected, and what was missed is unknown. The rows of the lists may name what was lost since
+    /// (`UnconfirmedRows`), and a read of them from before may never end: another one takes its place.
+    func connected() {
+        guard isLive, let directory else { return }
         begin()
-        myWork.refreshIfOpened()
+        myWork.connected()
+        for key in lists.keys {
+            _ = unconfirmed[key, default: UnconfirmedRows()].connected(
+                hasRows: lists[key]?.items != nil, on: directory.pauses
+            ) { [weak self] in self?.takeOutRows(of: key) }
+            if let old = reading.removeValue(forKey: .list(key)) {
+                old.cancel()
+                wanted.remove(.list(key))
+            }
+        }
         readOpen()
+    }
+
+    /// No read has confirmed the rows. One that is out brings them back: it has not failed.
+    private func takeOutRows(of projectKey: String, _ failure: TaskFailure? = nil) {
+        unconfirmed[projectKey]?.settle()
+        guard lists[projectKey]?.items != nil else { return }
+        // An open card can have nothing but its row, and the reader may be writing in it.
+        for route in shownRoutes where route.projectKey == projectKey {
+            if let item = server(route) { cards[route.taskKey, default: Card()].item = item }
+        }
+        lists[projectKey] = ProjectList(failure: failure)
     }
 
     /// An event is a hint to read again. It starts the read and never waits for it: the realtime handler
@@ -794,12 +820,17 @@ public final class TaskStore {
             wanted.insert(read)
             return task
         }
+        let turn = SavedOrder.next()
+        turns[read] = turn
         let task = Task { [weak self] in
-            repeat {
-                guard let self else { return }
+            // It may have been replaced before it began.
+            while let self, self.turns[read] == turn {
                 self.wanted.remove(read)
                 await self.perform(read)
-            } while self?.wanted.contains(read) == true
+                guard self.turns[read] == turn, self.wanted.contains(read) else { break }
+            }
+            // Whoever waits here waits for the read in its place.
+            guard self?.turns[read] == turn else { return await self?.reading[read]?.value ?? () }
             self?.reading[read] = nil
         }
         reading[read] = task
@@ -860,10 +891,13 @@ public final class TaskStore {
         defer { unsaved.ledger.settle() }
         do {
             let answer = try await client.taskList(path: .init(slug: workspaceSlug, key: projectKey)).ok.body.json
+            // Another read is in its place.
+            guard isConfirmed(projectKey, by: askedAt) else { return }
             guard isSame(projectKey, epoch) else { return askAgain(projectKey) }
             // The answer says which tasks there are; what is known newer than it stays as it is.
             let listed = answer.map { TaskItem($0) }.filter { taskLosses[$0.key, default: 0] <= losses }
             lists[projectKey] = ProjectList(items: listed.map { unsaved.newest($0, asked: asked) })
+            unconfirmed[projectKey]?.settle()
             // A task was lost after the question: whether it is back is for a later answer to say.
             if listed.count < answer.count { wanted.insert(.list(projectKey)) }
             for key in edits.keys where key.hasPrefix("\(projectKey)-") { settle(key, in: projectKey) }
@@ -872,6 +906,9 @@ public final class TaskStore {
             letIn(to: projectKey, askedAt: askedAt)
         } catch {
             if isOfWorkspace(error, askedAt: askedAt, by: .list(projectKey)) { return }
+            guard isConfirmed(projectKey, by: askedAt) else {
+                return refusedLate(projectKey, TaskFailure(error), askedAt: askedAt)
+            }
             guard isSame(projectKey, epoch) else {
                 refusedLate(projectKey, TaskFailure(error), askedAt: askedAt)
                 return askAgain(projectKey)
@@ -887,8 +924,15 @@ public final class TaskStore {
                 }
             } else if lists[projectKey]?.failure?.isLoss != true {
                 lists[projectKey]?.failure = failure
+                if unconfirmed[projectKey, default: UnconfirmedRows()].failed(isConnected: directory?.isOffline == false) {
+                    takeOutRows(of: projectKey, failure)
+                }
             }
         }
+    }
+
+    private func isConfirmed(_ projectKey: String, by askedAt: Int) -> Bool {
+        unconfirmed[projectKey]?.isConfirmed(by: askedAt) ?? true
     }
 
     /// A list answer was dropped because its project was lost meanwhile: the list is read once more, as

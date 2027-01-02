@@ -326,11 +326,12 @@ struct MyWorkLateRefusalTests {
         #expect(world.showsNoWeb && world.mine.mentionsNote == nil)
         #expect(await world.reads() == before.map { $0 + 1 })
         // Also when the connection is back, and the server not yet.
-        world.directory.noteReconnected()
+        world.directory.tasks?.connected()
         #expect(await world.settled())
-        #expect(world.showsNoWeb)
+        // No rows at all: a read asked after the connect has failed (UL-1121).
+        #expect(world.mine.groups == nil && world.mine.shownMentions == nil)
         await world.server.update { $0.instead = [:] }
-        world.directory.noteReconnected()
+        world.directory.tasks?.connected()
         #expect(await until { world.showsAll && world.mine.tasksFailure == nil && world.mine.mentionsFailure == nil })
         #expect(await world.settled())
         // One of this reconnect, and one more when the list, asked with it, has let the reader in again.
@@ -793,7 +794,7 @@ struct MyWorkLateRefusalTests {
         }
         switch who {
         case .reader: world.tasks.readList("WEB")
-        case .reconnect: world.directory.noteReconnected()
+        case .reconnect: world.directory.tasks?.connected()
         case .lists: #expect(await world.directory.load(workspace: "team"))
         case .event: await world.membership("added")
         case .tryAgain: world.tasks.reopen("WEB")

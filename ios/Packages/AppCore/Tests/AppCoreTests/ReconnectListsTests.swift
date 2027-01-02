@@ -8,6 +8,10 @@ enum ReconnectList: CaseIterable, Sendable {
     case saved, pins
     /// The chats and the projects, which come in one load.
     case chats
+    /// The two halves of "My work".
+    case myTasks, mentions
+    /// The list of a project.
+    case tasks
 
     /// Those that a failed read without a connection takes away. What the phone knows of the chats has to do then.
     static let withoutChats = allCases.filter { $0 != .chats }
@@ -18,6 +22,9 @@ enum ReconnectList: CaseIterable, Sendable {
         case .saved: "/team/saved-messages"
         case .pins: "/channels/\(World.general)/pins"
         case .chats: "/team/direct-messages"
+        case .myTasks: "/team/my-tasks"
+        case .mentions: "/team/my-mentions"
+        case .tasks: "/projects/BE/tasks"
         }
     }
 
@@ -29,8 +36,19 @@ enum ReconnectList: CaseIterable, Sendable {
         case .pins: #"{"pins":[\#(Self.pin)]}"#
         case .chats:
             #"[{"channelId":"\#(World.direct)","peer":{"userId":"\#(World.grace)","name":"Grace","active":true},"lastReadSeq":"0","unreadCount":0,"mentionCount":0}]"#
+        case .myTasks: #"[{\#(Self.task),"project":{"key":"BE","name":"Backend"}}]"#
+        case .tasks:
+            #"[{\#(Self.task),"description":"","author":{"id":"\#(World.grace)","name":"Grace"},"assignee":null,"version":1,"createdAt":"2026-12-10T10:00:00.000Z","blockedReason":null}]"#
+        case .mentions:
+            #"{"items":[{"id":"0190f5c4-0000-7000-a000-000000000002","kind":"USER","createdAt":"2026-12-10T10:00:00.000Z","message":{"id":"\#(Self.messageID)","channelId":"\#(World.general)","seq":"1","threadRootId":null,"excerpt":"secret","author":{"id":"\#(World.grace)","name":"Grace"}},"channel":{"id":"\#(World.general)","name":"general","type":"PUBLIC"}}],"nextCursor":null}"#
         }
     }
+
+    private static let messageID = "0190f5c4-0000-7000-9000-c10000000001"
+    private static let task =
+        #""id":"0190f5c4-0000-7000-a000-000000000001","key":"BE-1","number":1,"title":"secret","status":"TODO","column":{"id":"0190f5c4-0000-7000-b000-000000000001","name":"To do","category":"TODO"},"priority":"LOW","dueAt":null"#
+    private static let taskEvent =
+        #"["task:updated",{"workspaceSlug":"team","task":{"key":"BE-1","projectKey":"BE","title":"secret","status":"TODO"},"version":2}]"#
 
     /// Part of the request line of something else that the connect has read.
     var other: String { self == .chats ? "/channels/\(World.general)/messages" : "/group-conversations" }
@@ -39,14 +57,15 @@ enum ReconnectList: CaseIterable, Sendable {
     var events: [String] {
         let edited = OutboxServer.wire(Self.row).replacingOccurrences(of: #""version":1"#, with: #""version":2"#)
         return switch self {
-        case .saved: [#"["message:updated",{"message":\#(edited)}]"#]
+        case .saved, .mentions: [#"["message:updated",{"message":\#(edited)}]"#]
+        case .myTasks, .tasks: [Self.taskEvent]
         case .pins: [#"["message:updated",{"message":\#(edited)}]"#, #"["pin:added",{"pin":\#(Self.pin)}]"#]
         case .chats: [#"["message:new",{"message":\#(OutboxServer.wire(Self.row))}]"#]
         }
     }
 
     private static let pin =
-        #"{"channelId":"\#(World.general)","messageId":"0190f5c4-0000-7000-9000-c10000000001","pinnedById":"\#(World.grace)","pinnedAt":"2026-12-10T10:10:00.000Z","message":\#(OutboxServer.wire(row))}"#
+        #"{"channelId":"\#(World.general)","messageId":"\#(messageID)","pinnedById":"\#(World.grace)","pinnedAt":"2026-12-10T10:10:00.000Z","message":\#(OutboxServer.wire(row))}"#
 
     private static let row = OutboxServer.Row(
         seq: 1, channel: World.general, author: World.grace, key: "0190f5c4-0000-7000-8000-00000000f001", body: "secret")
@@ -108,6 +127,8 @@ final class ReconnectWorld {
         case .chats:
             await directory.reload()
             await app.feed().beginVisit(unread: nil)
+        case .myTasks, .mentions: await directory.tasks?.myWork.refresh().value
+        case .tasks: await directory.tasks?.readList("BE").value
         }
     }
 
@@ -117,6 +138,9 @@ final class ReconnectWorld {
         case .saved: await directory.savedMessagesList?.catchUp()
         case .pins: await app.feed().pins.load()
         case .chats: await directory.reload()
+        case .myTasks: await directory.tasks?.myWork.readTasks().value
+        case .mentions: await directory.tasks?.myWork.readMentions().value
+        case .tasks: await directory.tasks?.readList("BE").value
         }
     }
 
@@ -127,6 +151,9 @@ final class ReconnectWorld {
         case .pins: app.feed().pins.pins.map { !$0.isEmpty }
         case .chats:
             directory.listsAreHidden ? nil : !directory.shownProjects.isEmpty && !directory.shownConversations.isEmpty
+        case .myTasks: directory.tasks?.myWork.groups.map { !$0.isEmpty }
+        case .mentions: directory.tasks?.myWork.shownMentions.map { !$0.isEmpty }
+        case .tasks: directory.tasks?.rows("BE").map { !$0.isEmpty }
         }
     }
 
@@ -135,6 +162,9 @@ final class ReconnectWorld {
         case .saved: directory.savedMessagesList?.loadFailure != nil
         case .pins: app.feed().pins.loadFailure != nil
         case .chats: directory.loadFailure != nil
+        case .myTasks: directory.tasks?.myWork.tasksFailure != nil
+        case .mentions: directory.tasks?.myWork.mentionsFailure != nil
+        case .tasks: directory.tasks?.lists["BE"]?.failure != nil
         }
     }
 
@@ -371,5 +401,58 @@ struct ReconnectListsTests {
         world.directory.enter(workspace: "side")
         await quiet(rounds: 30)
         #expect(world.directory.workspaceSlug == "side")
+    }
+
+    /// "Show older" was pressed, and its page hangs as the connection comes back.
+    @Test func aPressForOlderMentionsGoesOnAfterAConnect() async throws {
+        let world = await ReconnectWorld.showing(.mentions)
+        let work = try #require(world.directory.tasks?.myWork)
+        let more = ReconnectList.mentions.answer.replacingOccurrences(of: #""nextCursor":null"#, with: #""nextCursor":"c1""#)
+        await world.server.unstub()
+        await world.server.stub("my-mentions?cursor=c1", 200, ReconnectList.mentions.answer, always: true)
+        await world.server.stub(ReconnectList.mentions.request, 200, more, always: true)
+        await world.press(.mentions)
+        #expect(work.hasMore)
+        let old = await world.server.gate("my-mentions?cursor=c1")
+        let press = work.showOlder()
+        #expect(await until { await old.arrived.raised > 0 })
+        #expect(await world.connect())
+        await press.value
+        #expect(!work.hasMore && !work.loadingMore && !work.moreFailed && world.shows(.mentions) == true)
+        await old.release.raise()
+    }
+
+    /// Older rows are as old as the rest, and go with it.
+    @Test(arguments: [ReconnectList.mentions, .saved]) func aFailedOlderPageWithoutAConnectionTakesTheRows(
+        list: ReconnectList
+    ) async throws {
+        let world = await ReconnectWorld.showing(list)
+        let more = list.answer.replacingOccurrences(of: #""nextCursor":null"#, with: #""nextCursor":"c1""#)
+        await world.server.unstub()
+        await world.server.stub("cursor=c1", OutboxServer.offline, "{}", always: true)
+        await world.server.stub(list.request, 200, more, always: true)
+        await world.press(list)
+        await world.disconnect()
+        #expect(world.shows(list) == true)
+        if list == .saved {
+            await world.directory.savedMessagesList?.loadMore()
+        } else {
+            await world.directory.tasks?.myWork.showOlder().value
+        }
+        #expect(world.shows(list) == nil && world.hasFailed(list))
+    }
+
+    /// The card shows the row as long as its own read has brought nothing. It keeps it when the list goes: the reader may be
+    /// writing in it.
+    @Test func anOpenTaskStaysWhenItsListGoes() async throws {
+        let world = await ReconnectWorld.showing(.tasks)
+        let tasks = try #require(world.directory.tasks)
+        let route = TaskRoute(projectKey: "BE", taskKey: "BE-1")
+        tasks.show(route, in: UUID(), window: UUID())
+        #expect(tasks.item(route)?.title == "secret")
+        await world.answer(.tasks, 500)
+        #expect(await world.connect())
+        #expect(await until { world.shows(.tasks) == nil && world.hasFailed(.tasks) })
+        #expect(tasks.item(route)?.title == "secret")
     }
 }

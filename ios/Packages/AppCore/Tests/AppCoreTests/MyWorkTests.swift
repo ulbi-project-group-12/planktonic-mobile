@@ -305,7 +305,7 @@ struct MyWorkTests {
     @Test func aReconnectReadsBothAgain() async throws {
         let world = WorkWorld()
         let store = try await world.opened()
-        world.directory.noteReconnected()
+        world.directory.tasks?.connected()
         #expect(await until { !store.isReading })
         #expect(await world.reads(tasksPath) == 2)
         #expect(await world.reads(mentionsPath) == 2)
@@ -1151,7 +1151,7 @@ struct MyWorkTests {
             $0.listsRefusal = refused
         }
         #expect(await world.directory.load(workspace: "team") == false)
-        world.directory.noteReconnected()
+        world.directory.tasks?.connected()
         #expect(await until { !store.isReading })
         #expect(store.isRefused && store.tasks == nil && store.mentions == nil)
         // The lists are let in again: both halves are read by themselves.
@@ -1359,7 +1359,7 @@ struct MyWorkTests {
         #expect(store.mentions?.count == 2)
         let (taskReads, mentionReads) = (await world.reads(tasksPath), await world.reads(mentionsPath))
         for _ in 0..<2 {
-            world.directory.noteReconnected()
+            world.directory.tasks?.connected()
             #expect(await until { !store.isReading && !tasks.isReading })
         }
         #expect(await world.reads(tasksPath) == taskReads + 2)

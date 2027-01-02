@@ -133,7 +133,7 @@ public final class ChannelDirectory {
     /// The notification centre (UL-670) is of the sign-in, not of a workspace.
     private var keptNotifications: NotificationCenterStore?
     /// The same as `disconnected`, but it ends with the connect itself.
-    @ObservationIgnored private var isOffline = false
+    @ObservationIgnored private(set) var isOffline = false
 
     /// Told of the channels (lowercased ids) as they are forgotten: `RealtimeStore` has events waiting for them.
     @ObservationIgnored var forgotten: @MainActor (Set<String>) -> Void = { _ in }
@@ -242,6 +242,7 @@ public final class ChannelDirectory {
     /// Asked for again within this time, the pause doubles.
     private static let settleBackoffWindow: Duration = .seconds(120)
     private let clock: any PauseClock
+    var pauses: any PauseClock { clock }
     /// For the files attached in the composers (UL-614).
     private let uploads: UploadSupport
     /// Archived project channels by lowercased id. They stay out of the sidebar, but an open one
@@ -819,7 +820,6 @@ public final class ChannelDirectory {
         reconnects += 1
         lostChannels.noteConnected()
         for feed in feeds.values { feed.noteReconnected() }
-        tasks?.refresh()
     }
 
     /// The socket is up. What the feeds do waits for the catch-up (`noteReconnected`). The lists wait for nothing: their old
@@ -829,6 +829,7 @@ public final class ChannelDirectory {
         notifications?.connected()
         connectLists()
         savedMessagesList?.connected()
+        tasks?.connected()
         for feed in feeds.values { feed.pins.connected(reads: feed.canSend) }
     }
 
