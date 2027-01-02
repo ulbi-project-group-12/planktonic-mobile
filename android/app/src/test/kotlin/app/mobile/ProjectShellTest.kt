@@ -1,10 +1,11 @@
 package app.mobile
 
 import android.app.Application
-import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
+import androidx.test.espresso.Espresso
 import app.mobile.projects.ProjectField
 import app.mobile.ui.chats.ChannelRow
 import app.mobile.ui.chats.ChannelSection
@@ -32,7 +34,10 @@ import app.mobile.ui.projects.ProjectEditRoute
 import app.mobile.ui.projects.ProjectRoute
 import app.mobile.ui.projects.ProjectsViewModel
 import app.mobile.ui.theme.AppTheme
+import app.mobile.ui.workspace.WorkspaceSwitcher
+import app.mobile.ui.workspace.WorkspacesState
 import app.mobile.workspace.PendingInvite
+import app.mobile.workspace.Workspace
 import app.mobile.workspace.WorkspaceRepository
 import app.mobile.auth.SessionApi
 import kotlinx.coroutines.CoroutineScope
@@ -209,6 +214,24 @@ class ProjectShellTest {
         runBlocking { process.workspaces.select("team") }
         compose.waitForIdle()
         node("general").assertIsDisplayed()
+    }
+
+    @Test
+    fun theMenuOfTheWorkspacesOffersIt() {
+        var wishes = 0
+        var onNew by mutableStateOf<(() -> Unit)?>(null)
+        val team = Workspace("team", "Team")
+        compose.setContent { AppTheme { WorkspaceSwitcher(WorkspacesState(listOf(team), team, synced = true, syncFailed = false), {}, {}, {}, onNewProject = onNew) } }
+        node("Team").performClick()
+        node("New project").assertDoesNotExist()
+        compose.runOnIdle { onNew = { wishes++ } }
+        compose.waitForIdle()
+        node("New project").assertDoesNotExist()
+        Espresso.pressBack()
+        node("Team").performClick()
+        node("New project").performClick()
+        assertEquals(1, wishes)
+        node("New project").assertDoesNotExist()
     }
 
     // The end of the process

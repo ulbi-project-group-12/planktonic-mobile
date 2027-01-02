@@ -446,7 +446,8 @@ private fun ColumnScope.Form(hasNotices: Boolean, fields: @Composable ColumnScop
     rowHeight = 64.dp,
     rowPadding = 40.dp,
     rowText = 24.sp,
-    body = { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = fields) },
+    // All the room, from the top: what is told below moves no field.
+    body = { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = fields) },
     notices = { if (hasNotices) notices() },
 )
 

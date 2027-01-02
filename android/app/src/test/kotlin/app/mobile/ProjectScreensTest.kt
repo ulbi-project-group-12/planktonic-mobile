@@ -174,7 +174,8 @@ class ProjectScreensTest {
     fun everyFailureOfASaveIsToldAndMovesNoButton() {
         page.value = editing(typed)
         show { Edit() }
-        val save = node("Save").top()
+        val places = { listOf("Save", "Mine", "Discard text").map { node(it).top() } }
+        val before = places()
         val texts = mapOf(
             ProjectSaveFailure.OFFLINE to R.string.error_offline, ProjectSaveFailure.UNKNOWN to R.string.project_save_unknown,
             ProjectSaveFailure.RATE_LIMITED to R.string.new_channel_rate_limited, ProjectSaveFailure.REFUSED to R.string.project_save_failed,
@@ -183,7 +184,7 @@ class ProjectScreensTest {
             change(page, editing(typed) { copy(failure = failure) })
             node(RuntimeEnvironment.getApplication().getString(text)).assertExists().assert(polite)
             node("Save").assertIsEnabled()
-            assertEquals(save, node("Save").top(), 0f)
+            assertEquals(before, places())
         }
     }
 
@@ -262,12 +263,14 @@ class ProjectScreensTest {
         val form = NewProjectForm("Web App", "WA", doubt = ProjectDoubt("WA", listOf("Web App"), wasThere = false))
         new.value = NewProjectState(form, canCreate = true, failure = NewProjectFailure.UNKNOWN)
         show { New() }
+        val discard = node("Discard text").top()
         compose.onNodeWithText("No clear answer", substring = true).assertExists().assert(polite)
         change(new, NewProjectState(form, canCreate = true, failure = NewProjectFailure.UNCHECKED))
         compose.onNodeWithText("Couldn’t check", substring = true).assertExists()
         change(new, NewProjectState(form, canCreate = true, found = FoundProject("WA", "Web App")))
         compose.onNodeWithText("No clear answer", substring = true).assertDoesNotExist()
         compose.onNodeWithText("The project “Web App” (WA)", substring = true).assertExists()
+        assertEquals(discard, node("Discard text").top(), 0f)
         node("Open it").performClick()
         assertEquals(listOf("open"), done)
     }
