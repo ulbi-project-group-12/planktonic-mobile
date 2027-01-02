@@ -161,7 +161,12 @@ private actor ChannelServer {
         if let index = holds.firstIndex(where: { path.contains($0.part) }) {
             let hold = holds.remove(at: index)
             await hold.reached.raise()
-            await hold.release.untilRaised()
+            // Counted in turns on the main actor, like `quiet()`: a limit in real time ran out before the test's own
+            // steps when thousands of orders ran at once. It only keeps a broken test from hanging.
+            for _ in 0..<12_000 {
+                if await hold.release.raised > 0 { break }
+                await quiet(rounds: 1)
+            }
             if hold.fails { return (503, #"{"statusCode":503,"message":"Unavailable"}"#) }
         }
         return answer
@@ -2818,6 +2823,30 @@ struct FeedCompletenessTests {
         #expect(feed.failedTarget == nil && feed.jumpSeq != 75 && feed.messages.last?.seq == 200)
     }
 
+    /// UL-1119: more than a page of events was lost, and only a list or a later message tells. Somebody up in the
+    /// rows keeps them; the button down counts what follows, live messages too. Somebody at the end is taken there.
+    @Test(arguments: [false, true], [false, true]) func moreThanAPageMissedAtTheEnd(isUp: Bool, live: Bool) async {
+        let feed = await open(60)
+        for row in feed.messages.suffix(5) { feed.noteRow(row, shown: true) }
+        if isUp { feed.noteRow(feed.messages.last!, shown: false) }
+        await server.post(60)
+        if live { await arrive(server.post()) } else { await directory.load(workspace: "team") }
+        let newest = await server.newest
+        await pass(seconds: 10)
+        guard isUp else {
+            #expect(seqs(feed) == Array((newest - 49)...newest) && !feed.hasNewer)
+            return
+        }
+        #expect(seqs(feed) == Array(11...60) && feed.hasNewer && feed.newBelowCount == newest - 60)
+        await arrive(server.post())
+        #expect(seqs(feed) == Array(11...60) && feed.newBelowCount == newest - 59)
+        let pages = await server.pages
+        await pass(seconds: 200)
+        #expect(await server.pages == pages)
+        feed.noteRow(feed.messages.last!, shown: true)
+        #expect(await pass(upTo: 10) { seqs(feed).last == newest + 1 && !feed.hasNewer })
+    }
+
     // MARK: everything together
 
     /// A notification opens the channel and the layout turns while its jump is on the way; changes
@@ -2849,14 +2878,106 @@ struct FeedCompletenessTests {
         #expect(feed.jumpSeq == Int64(target) || feed.failedTarget == Int64(target) || stored)
     }
 
+    /// Where the person is, as the screen has it: by what they did and the rows they saw, never by what the feed
+    /// thinks of it.
+    @MainActor
+    private struct Person {
+        /// Above the newest row: a jump or a page led there, or they scrolled up.
+        private(set) var isUp = false
+        /// The channel closed while the page below was on its way. Open again, the feed has a button there, and it is
+        /// theirs to press: they never came to the end.
+        private(set) var facesButton = false
+        private var arrivals = FeedArrivals()
+
+        /// The rows may have changed: the screen follows for somebody at the end, and for an own message.
+        mutating func draw(_ feed: MessageFeed) {
+            let own = feed.messages.last?.authorId == ada
+            guard arrivals.newestChanged(
+                to: feed.messages.last?.seq, baseline: feed.arrivalBaseline, follows: !isUp || own)
+            else { return }
+            goDown(feed)
+        }
+
+        mutating func goDown(_ feed: MessageFeed) {
+            (isUp, facesButton) = (false, false)
+            feed.followEnd()
+        }
+
+        /// The screen scrolls to the row of a jump, which can be the newest one.
+        mutating func land(_ feed: MessageFeed) {
+            draw(feed)
+            facesButton = false
+            isUp = feed.jumpSeq.map { $0 < feed.messages.last?.seq ?? 0 } ?? false
+            if !isUp { feed.followEnd() }
+        }
+
+        /// A page came below the row they were at.
+        mutating func paged() { (isUp, facesButton) = (true, false) }
+
+        /// They scroll up as soon as they see the last row.
+        mutating func scrollUp(_ feed: MessageFeed) {
+            guard feed.outbox.isEmpty, !feed.isClosed, let last = feed.messages.last else { return }
+            feed.noteRow(last, shown: true)
+            feed.noteRow(last, shown: false)
+            isUp = true
+        }
+
+        /// They came down to the last row, and the one below it appears: it brings a page, or nothing follows. They are
+        /// not left to wait there for the newest messages, which would skip what is between (UL-1119).
+        private mutating func readOn(_ feed: MessageFeed) async {
+            // After a failure a button stands there, and a page under way is that page.
+            guard feed.hasNewer, !feed.newerFailed, !feed.loadingNewer else { return }
+            let last = feed.messages.last?.seq
+            await feed.newerRowAppeared()
+            let goesOn = feed.messages.last?.seq != last
+            #expect(goesOn || !feed.hasNewer || feed.newerFailed || feed.isClosed, "no page below \(last ?? 0)")
+            if goesOn { paged() }
+            facesButton = feed.isClosed && feed.newerFailed
+        }
+
+        /// The last rows are on screen for some time, then the person scrolls up from them.
+        mutating func look(_ feed: MessageFeed, during time: () async -> Void) async -> Set<Int> {
+            // A closed channel shows no rows.
+            let rows = feed.isClosed ? [] : feed.messages.suffix(5)
+            // An unsent message stands below them.
+            let seesEnd = feed.outbox.isEmpty && !rows.isEmpty
+            let comesDown = seesEnd && isUp
+            if seesEnd { isUp = false }
+            for row in rows { feed.noteRow(row, shown: true) }
+            if comesDown { await readOn(feed) }
+            await time()
+            draw(feed)
+            // When the channel closes meanwhile, the rows go by themselves.
+            if seesEnd, !feed.isClosed, let last = feed.messages.last, rows.contains(where: { $0.seq == last.seq }) { isUp = true }
+            for row in feed.messages { feed.noteRow(row, shown: false) }
+            return Set(rows.compactMap(\.seq).map(Int.init))
+        }
+    }
+
+    /// The orders of the normal run. `FEED_SEEDS=10000`, with `FEED_FROM=2000` or without, runs that many others.
+    nonisolated private static let orders: [UInt64] = {
+        func number(_ name: String) -> UInt64? { ProcessInfo.processInfo.environment[name].flatMap(UInt64.init) }
+        let from = number("FEED_FROM") ?? 0
+        if let count = number("FEED_SEEDS") { return Array(from..<from + count) }
+        // UL-1119: in the first four a person who is up misses more than a page at the end, in the next one a
+        // notification fails to open over the place of an earlier visit, in the last two they scroll up there and come down.
+        return Array(0..<15) + [95, 132] + [83, 142, 268, 293, 1899, 24, 145]
+    }()
+
     /// Random work with lost events, failing requests, drops and absences. Whatever happened, one
     /// more list answer and some time bring the feed and the count to the server's real state, and
-    /// no mark ever covers a foreign message that was never shown.
-    @Test(arguments: Array(0..<15) + [95, 132]) func anyOrderEndsAtTheServersState(seed: UInt64) async {
+    /// no mark ever covers a foreign message that was never shown. Somebody at the end gets there without
+    /// doing anything. Somebody up in the rows keeps them when more than a page was missed: the button down
+    /// counts what follows, nothing is asked meanwhile, and the feed goes on once they are at the last row.
+    @Test(arguments: orders) func anyOrderEndsAtTheServersState(seed: UInt64) async {
         var random = SeededRandom(mixing: seed)
+        // Apart, so that the steps of an order stay what they were.
+        var extra = SeededRandom(mixing: seed &+ 1 << 40)
         let feed = await open(60, read: 55)
         feed.pendingChangesLimit = 2
         var shown: Set<Int> = []
+        var person = Person()
+        person.draw(feed)
         for _ in 0..<40 {
             switch Int.random(in: 0..<23, using: &random) {
             case 0, 1, 2: await arrive(server.post())
@@ -2870,27 +2991,44 @@ struct FeedCompletenessTests {
                 if Bool.random(using: &random) { await server.edit(seq) } else { await server.delete(seq) }
                 // While the lists miss the channel, its events may stop.
                 if await server.listed || Bool.random(using: &random) { await store.handle(server.change(seq)) }
-            case 20, 21: await turnDuringAJump(feed, using: &random)
+            case 20, 21:
+                // Neither the message for the first screen nor the newest page for the second: an old window stays.
+                if Int.random(in: 0..<3, using: &extra) == 0 { await server.fail("/messages", times: 2) }
+                await turnDuringAJump(feed, using: &random)
+                person = Person()
+                person.land(feed)
+                // At the last row the one below it is on screen as well.
+                if !person.isUp, feed.hasNewer, !feed.isClosed {
+                    let last = feed.messages.last?.seq
+                    await feed.newerRowAppeared()
+                    if feed.messages.last?.seq != last { person.paged() }
+                    if !person.isUp, feed.hasNewer, Bool.random(using: &extra) { person.scrollUp(feed) }
+                }
             case 5: await directory.load(workspace: "team")
             case 6: await store.connect()
-            case 7: _ = await feed.jumpTo(seq: Int64.random(in: 1...Int64(server.newest), using: &random))
-            case 8: _ = await feed.jumpToLatest()
-            case 9: await feed.loadNewer()
+            case 7:
+                if await feed.jumpTo(seq: Int64.random(in: 1...Int64(server.newest), using: &random)) { person.land(feed) }
+            case 8: if await feed.jumpToLatest() { person.goDown(feed) }
+            case 9:
+                let last = feed.messages.last?.seq
+                await feed.loadNewer()
+                if feed.messages.last?.seq != last { person.paged() }
             case 10: await server.fail("/messages", times: 1)
             case 11:
-                if let key = feed.enqueue("mine") { await feed.deliver(key) }
+                if let key = feed.enqueue("mine") {
+                    // Under a window it stands apart from the end until it is stored: they are still in the history.
+                    if !feed.hasNewer { person.goDown(feed) }
+                    await feed.deliver(key)
+                }
             case 12:
                 await server.list(Bool.random(using: &random))
                 await directory.load(workspace: "team")
             default:
-                for row in feed.messages.suffix(5) {
-                    feed.noteRow(row, shown: true)
-                    if let seq = row.seq { shown.insert(Int(seq)) }
-                }
-                await pass(seconds: 2)
-                for row in feed.messages { feed.noteRow(row, shown: false) }
+                shown.formUnion(await person.look(feed) { await pass(seconds: 2) })
             }
+            person.draw(feed)
             if Bool.random(using: &random) { await pass(seconds: 1) }
+            person.draw(feed)
             let (pointer, rows) = (await server.pointer, await server.rows)
             #expect(rows.allSatisfy { $0.seq <= 55 || $0.seq > pointer || $0.author == ada || shown.contains($0.seq) })
         }
@@ -2900,19 +3038,50 @@ struct FeedCompletenessTests {
         #expect(await pass(upTo: 1300) { signedIn.outbox?.busyChannels.isEmpty ?? true })
         await server.post()
         await directory.load(workspace: "team")
-        if feed.hasNewer { _ = await feed.jumpToLatest() }
+        person.draw(feed)
+        // Somebody at the end presses nothing.
+        if feed.hasNewer, person.isUp || person.facesButton && feed.newerFailed, await feed.jumpToLatest() { person.goDown(feed) }
         let newest = await server.newest
-        #expect(await pass(upTo: 130) { feed.messages.last?.seq == Int64(newest) && !feed.hasNewer })
+        // A live message past a hole is no part of them: it goes, and comes back with what is between.
+        let rows = unbroken(feed)
+        let isThere = await pass(upTo: 130) { feed.messages.last?.seq == Int64(newest) && !feed.hasNewer }
+        if person.isUp {
+            #expect(Set(rows).isSubset(of: seqs(feed)), "the rows of somebody up in them stay")
+            if !isThere { await goOnFromTheRowsThatStayed(feed, rows, newest: newest, person: &person) }
+        }
+        #expect(
+            feed.messages.last?.seq == Int64(newest) && !feed.hasNewer,
+            "\(seqs(feed).last ?? 0) of \(newest), up: \(person.isUp)")
         let loaded = seqs(feed)
         #expect(loaded == Array((loaded.first ?? 0)...newest))
-        let unread = await server.unread
-        #expect(await pass(upTo: 130) { feed.unreadCount == unread })
+        #expect(await pass(upTo: 130) { await feed.unreadCount == server.unread })
         #expect(await pass(upTo: 130) { await differs(feed).isEmpty })
         // And then it is quiet, after the last mark and the last look at the end.
         await pass(seconds: 130)
         let asked = await server.asked.count
         await pass(seconds: 130)
         #expect(await server.asked.count == asked)
+    }
+
+    /// The rows up to the first hole.
+    private func unbroken(_ feed: MessageFeed) -> [Int] {
+        let rows = seqs(feed)
+        return rows.enumerated().prefix { $0.element == rows[0] + $0.offset }.map(\.element)
+    }
+
+    /// The feed stays short of its end for a [person] up in its [rows]. They see all of that, and go down.
+    private func goOnFromTheRowsThatStayed(
+        _ feed: MessageFeed, _ rows: [Int], newest: Int, person: inout Person
+    ) async {
+        #expect(seqs(feed) == rows)
+        #expect(newest - (rows.last ?? 0) > 50, "a page would have joined them")
+        #expect(feed.hasNewer && feed.newBelowCount == newest - (rows.last ?? 0))
+        let asked = await server.asked.count
+        await pass(seconds: 200)
+        #expect(await server.asked.count == asked)
+        #expect(seqs(feed) == rows)
+        person.goDown(feed)
+        _ = await pass(upTo: 130) { feed.messages.last?.seq == Int64(newest) && !feed.hasNewer }
     }
 }
 
