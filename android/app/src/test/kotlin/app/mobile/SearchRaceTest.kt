@@ -7,6 +7,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,11 +22,12 @@ class SearchRaceTest {
         }
     }
 
-    @Test
-    fun anAnswerThatWaitsToBeAppliedWhileTheFiltersChangeIsDropped() {
+    /** [meets] runs while the answer to the first search, held back till then, waits for the repository's lock. */
+    private fun whileTheFirstAnswerWaits(answer: (SearchWorld) -> Unit, meets: (SearchWorld) -> Unit) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val world = SearchWorld(TestScope(), scope)
+            answer(world)
             world.server.holds = true
             world.search.openWorkspace("team")
             world.search.submit("deploy")
@@ -45,10 +47,22 @@ class SearchRaceTest {
             world.search.applyFilters(SearchFilters(authorId = "${idOf("user:Ada")}"))
             until { world.server.asked.size == 2 }
             Thread.sleep(200)
-            assertNull(world.search.state.value.hits)
-            assertTrue(world.search.state.value.loading)
+            meets(world)
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun anAnswerThatWaitsToBeAppliedWhileTheFiltersChangeIsDropped() = whileTheFirstAnswerWaits({}) { world ->
+        assertNull(world.search.state.value.hits)
+        assertTrue(world.search.state.value.loading)
+    }
+
+    @Test
+    fun aLimitThatItBringsStillHoldsTheNextSearch() = whileTheFirstAnswerWaits({ it.fail(httpError(429, """{"code":"request.rate_limited","retryAfterMs":60000}""")) }) { world ->
+        // Of the first search nothing shows, but the limit is the reader's.
+        assertNull(world.search.state.value.failure)
+        assertEquals(60L, world.search.state.value.waitSeconds)
     }
 }

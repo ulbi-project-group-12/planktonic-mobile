@@ -235,18 +235,6 @@ class SearchRepositoryTest {
     }
 
     @Test
-    fun aLimitOfAnOlderSearchHoldsTheNextOneToo() = searchWorld {
-        // Its answer is there and not yet applied when the reader searches again.
-        fail(limited(2_000))
-        search.submit("one")
-        now()
-        server.answer = { searchPage(1) }
-        submit("two")
-        assertEquals(1, server.asked.size)
-        assertEquals(2L, state.waitSeconds)
-    }
-
-    @Test
     fun aSearchThatRanOutOfTimeSaysSo() = searchWorld {
         fail(refused(422, "search.timeout"))
         submit("deploy")
