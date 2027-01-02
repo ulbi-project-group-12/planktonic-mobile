@@ -1307,6 +1307,22 @@ public final class MessageFeed: ComposerDraft {
         if Self.closesChannel(error) { noteRefused(askedAt: moment, of: request) }
     }
 
+    /// The download of a file was refused. The code says so of a channel that is lost and of a link that has run out, so the
+    /// channel is asked once, and only its refusal counts.
+    func noteDownloadRefused(_ error: any Error) {
+        guard error.apiError?.code == "file.download_forbidden", !isAskingAccess else { return }
+        isAskingAccess = true
+        let askedAt = SavedOrder.next()
+        Task {
+            do {
+                _ = try await client.messagesList(path: .init(channelId: channelID), query: .init(limit: "1")).ok
+            } catch {
+                noteRefusal(error, askedAt: askedAt)
+            }
+            isAskingAccess = false
+        }
+    }
+
     /// For a request whose other refusals can be about the right to one action (`file.upload_forbidden`).
     static func saysChannelNotFound(_ error: any Error) -> Bool {
         error.apiError?.status == 404 && error.apiError?.code == "channel.not_found"
@@ -1442,6 +1458,7 @@ public final class MessageFeed: ComposerDraft {
     private var accessPause: Duration = .zero
     /// `verification` waits for its next read: for the end of a pause, or for the server's time.
     private var isCheckAsleep = false
+    @ObservationIgnored private var isAskingAccess = false
 
     /// The channel is open by another read: no check waits on for what kept it closed.
     private func endPauseOfChecks() {
@@ -3151,6 +3168,8 @@ public struct ChannelBound<Item> {
         guard let opening = feed.opening else { return nil }
         (self.item, self.opening, self.feed) = (item, opening, feed)
     }
+
+    var source: MessageFeed? { feed }
 
     public var shown: Item? { feed?.opening == opening ? item : nil }
 

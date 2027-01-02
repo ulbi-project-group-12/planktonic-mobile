@@ -973,9 +973,10 @@ public final class AttachmentStore {
 
     /// Downloads the original through `GET /files/:fileId/download`, then follows the fresh
     /// presigned URL with the plain storage client. The file name is sanitised before it is used
-    /// as a path component.
+    /// as a path component. [feed]: of the channel with the file, told when the server refuses it; without one the channel of the
+    /// open viewer.
     @discardableResult
-    public func download(_ attachment: FeedAttachment, asAttachment: Bool = false) async throws -> URL {
+    public func download(_ attachment: FeedAttachment, asAttachment: Bool = false, in feed: MessageFeed? = nil) async throws -> URL {
         try ensureActive()
         if case .ready(let url) = downloadStates[attachment.fileId] {
             if FileManager.default.fileExists(atPath: url.path) { return url }
@@ -984,10 +985,15 @@ public final class AttachmentStore {
         }
         if let task = downloadTasks[attachment.fileId] { return try await task.value }
         downloadStates[attachment.fileId] = .downloading
-        let generation = generation
-        let task = Task<URL, any Error> { [weak self] in
+        let (generation, feed) = (generation, feed ?? viewerBound?.source)
+        let task = Task<URL, any Error> { [weak self, weak feed] in
             guard let self else { throw CancellationError() }
-            return try await self.performDownload(attachment, asAttachment: asAttachment, generation: generation)
+            do {
+                return try await self.performDownload(attachment, asAttachment: asAttachment, generation: generation)
+            } catch {
+                feed?.noteDownloadRefused(error)
+                throw error
+            }
         }
         downloadTasks[attachment.fileId] = task
         do {

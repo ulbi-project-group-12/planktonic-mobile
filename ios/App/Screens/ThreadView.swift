@@ -450,7 +450,7 @@ private struct ThreadContent: View {
         guard let attachments, let opening = ChannelBound(attachment, over: feed) else { return }
         Task {
             do {
-                let downloaded = try await attachments.downloaded(attachment)
+                let downloaded = try await attachments.downloaded(attachment, in: feed)
                 if onScreen, thread.root != nil, let bound = opening.with(downloaded) { file = bound }
             } catch {
                 if onScreen, thread.root != nil, opening.shown != nil, !(error is CancellationError) { downloadFailed = true }

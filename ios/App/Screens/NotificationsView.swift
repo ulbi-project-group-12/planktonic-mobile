@@ -2,7 +2,7 @@ import AppCore
 import SwiftUI
 
 /// The notification centre (UL-670): what reached the reader in any of their workspaces, the newest first. A tap opens the
-/// message, thread or task, in its own workspace; until it has, the list stays. Nothing here marks a row as read (UL-1004).
+/// message, thread or task, in its own workspace, and marks the row as read (UL-1004); until it has opened, the list stays.
 struct NotificationsSheet: View {
     let directory: ChannelDirectory
     let workspaces: WorkspaceStore
@@ -27,6 +27,10 @@ struct NotificationsSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
                 }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Read all") { center?.readAll() }
+                        .disabled(center?.hasUnread != true || center?.isReadingAll == true)
+                }
             }
         }
         .presentationDetents([.large])
@@ -47,12 +51,58 @@ struct NotificationsSheet: View {
     }
 }
 
+/// The bell over the list of chats, with the number of unread notifications. The number stands beside the bell and not over
+/// it: nothing cuts it off, also with large text.
+struct NotificationBell: View {
+    let unread: Int?
+    let open: () -> Void
+
+    private var count: Int { unread ?? 0 }
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 4) {
+                Image(systemName: "bell")
+                if count > 0 {
+                    Text(verbatim: count > 99 ? "99+" : "\(count)")
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(.red, in: .capsule)
+                }
+            }
+            .fixedSize()
+            // The bar has no room for more; a long press shows it large.
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        }
+        .accessibilityLabel("Notifications")
+        .accessibilityValue(count > 0 ? spoken : "")
+        .accessibilityHint("Shows the notifications from all your workspaces")
+        .accessibilityShowsLargeContentViewer {
+            Label(count > 0 ? spoken : String(localized: "Notifications"), systemImage: "bell")
+        }
+        .onChange(of: unread) { old, new in
+            // Not the first one, and not a lower one.
+            guard let old, let new, new > old else { return }
+            var text = AttributedString(spoken)
+            text.accessibilitySpeechAnnouncementPriority = .low
+            AccessibilityNotification.Announcement(text).post()
+        }
+    }
+
+    private var spoken: String { String(localized: "\(count) unread notifications") }
+}
+
 private struct NotificationList: View {
     let center: NotificationCenterStore
     let opening: NotificationOpening
     @State private var hold = NotificationHold()
     /// The row to go to once the list has it.
     @State private var destination: String?
+    @State private var height: CGFloat = 0
+    @State private var failuresHeight: CGFloat = 0
     @AccessibilityFocusState private var focused: String?
 
     var body: some View {
@@ -66,6 +116,12 @@ private struct NotificationList: View {
                     ForEach(hold.drawn(rows)) { row in
                         NotificationRowView(row: row, isOpening: opening.openingID == row.id) { opening.open(row) }
                             .accessibilityFocused($focused, equals: row.id)
+                            // Without opening it. VoiceOver has it among the actions of the row.
+                            .swipeActions(edge: .leading) {
+                                if row.isUnread {
+                                    Button("Mark read", systemImage: "checkmark") { center.markRead(row.id) }.tint(.accentColor)
+                                }
+                            }
                     }
                     if center.hasOlder || center.olderFailed { older }
                 } else if center.couldNotLoad {
@@ -96,8 +152,9 @@ private struct NotificationList: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                if center.failed, center.rows != nil { refreshFailed }
+                if center.failed && center.rows != nil || center.readFailed { failures }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             // It runs after the update that put the held rows into the list: before it there is no such row to scroll to, and
             // VoiceOver can go only to one that is on screen.
             .task(id: destination) {
@@ -115,6 +172,8 @@ private struct NotificationList: View {
         .onChange(of: center.failed) { _, failed in
             if failed { announce(String(localized: "Could not load notifications.")) }
         }
+        // Once for each failure: its text can go with the rows after a connect and come back with them.
+        .onChange(of: center.readFailures) { announce(String(localized: "Could not mark notifications as read.")) }
         .onChange(of: center.olderFailed) { _, failed in
             if failed { announce(String(localized: "Couldn\u{2019}t load older notifications")) }
         }
@@ -162,20 +221,37 @@ private struct NotificationList: View {
         .disabled(center.isReadingOlder)
     }
 
-    private var refreshFailed: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) { refreshFailedParts }
-            VStack(spacing: 4) { refreshFailedParts }
+    /// At most half of the list: in a short window with large text the rest is scrolled to.
+    private var failures: some View {
+        ScrollView {
+            VStack(spacing: 4) {
+                if center.failed, center.rows != nil {
+                    failure("Could not load notifications.", isBusy: center.isReading) { center.refresh() }
+                }
+                if center.readFailed {
+                    failure("Could not mark notifications as read.", isBusy: false) { center.retryRead() }
+                }
+            }
+            .font(.callout)
+            .padding(.horizontal)
+            .frame(maxWidth: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { failuresHeight = $0 }
         }
-        .font(.callout)
-        .padding(.horizontal)
-        .frame(maxWidth: .infinity)
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: min(failuresHeight, height / 2))
         .background(.bar)
     }
 
-    @ViewBuilder private var refreshFailedParts: some View {
-        Text("Could not load notifications.")
-        Button("Try again") { center.refresh() }.frame(minHeight: 44).disabled(center.isReading)
+    private func failure(_ text: LocalizedStringKey, isBusy: Bool, retry: @escaping () -> Void) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { failureParts(text, isBusy, retry) }
+            VStack(spacing: 4) { failureParts(text, isBusy, retry) }
+        }
+    }
+
+    @ViewBuilder private func failureParts(_ text: LocalizedStringKey, _ isBusy: Bool, _ retry: @escaping () -> Void) -> some View {
+        Text(text)
+        Button("Try again", action: retry).frame(minHeight: 44).disabled(isBusy)
     }
 }
 
@@ -184,16 +260,18 @@ private struct NotificationRowView: View {
     let isOpening: Bool
     let open: () -> Void
 
+    /// A row that leads nowhere is marked by its tap. Read, it stays what it is for the finger and for VoiceOver's place in the
+    /// list, and does nothing.
+    private var isButton: Bool { row.target != nil || row.isUnread }
+
     var body: some View {
-        if row.target == nil {
-            label.accessibilityElement(children: .combine)
-        } else {
-            Button(action: open) { label.contentShape(.rect) }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-                .accessibilityElement(children: .combine)
-                .accessibilityHint(Text(hint))
-        }
+        Button(action: open) { label.contentShape(.rect) }
+            .buttonStyle(.plain)
+            .hoverEffect(.highlight, isEnabled: isButton)
+            .allowsHitTesting(isButton)
+            .accessibilityElement(children: .combine)
+            .accessibilityRemoveTraits(isButton ? [] : .isButton)
+            .accessibilityHint(isButton ? Text(hint) : Text(verbatim: ""))
     }
 
     private var label: some View {
@@ -221,6 +299,7 @@ private struct NotificationRowView: View {
 
     private var hint: LocalizedStringResource {
         switch row.target {
+        case nil: "Marks it as read"
         case .task?: "Opens the task"
         case .message(_, _, _, thread: true, _)?: "Opens the thread"
         default: "Opens the message in the channel"
