@@ -8773,6 +8773,816 @@
           }
         }
       }
+    },
+    "Security": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Безопасность"
+          }
+        }
+      }
+    },
+    "Shows two-factor authentication": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показывает двухфакторную аутентификацию"
+          }
+        }
+      }
+    },
+    "Enabled": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Включена"
+          }
+        }
+      }
+    },
+    "Disabled": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выключена"
+          }
+        }
+      }
+    },
+    "Password sign-in also asks for an authenticator or recovery code.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "При входе по паролю также понадобится код из аутентификатора или резервный код."
+          }
+        }
+      }
+    },
+    "After you enable it, password sign-in will also ask for a code from an authenticator app.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "После включения при входе по паролю также понадобится код из приложения-аутентификатора."
+          }
+        }
+      }
+    },
+    "Recovery codes left: %lld": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Осталось резервных кодов: %lld"
+          }
+        }
+      }
+    },
+    "Loading security settings": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загружаем настройки безопасности"
+          }
+        }
+      }
+    },
+    "Couldn’t load security settings.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить настройки безопасности."
+          }
+        }
+      }
+    },
+    "Waiting for the server": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ждём ответа сервера"
+          }
+        }
+      }
+    },
+    "Enable two-factor authentication": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Включить двухфакторную аутентификацию"
+          }
+        }
+      }
+    },
+    "Disable two-factor authentication": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выключить двухфакторную аутентификацию"
+          }
+        }
+      }
+    },
+    "Disable": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выключить"
+          }
+        }
+      }
+    },
+    "New recovery codes": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новые резервные коды"
+          }
+        }
+      }
+    },
+    "Generate": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Создать"
+          }
+        }
+      }
+    },
+    "Two-factor authentication is disabled.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Двухфакторная аутентификация выключена."
+          }
+        }
+      }
+    },
+    "Two-factor authentication is on, but this app has no recovery codes to show you. If you haven’t saved any, create new ones.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Двухфакторная аутентификация включена, но показать резервные коды приложение не может: оно их не получило. Если вы их не сохранили, создайте новые."
+          }
+        }
+      }
+    },
+    "The server’s answer didn’t arrive. New recovery codes may have been created, and the old ones may no longer work. Create new ones again and save them.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ответ сервера не пришёл. Новые резервные коды могли быть созданы, а старые — перестать работать. Создайте новые ещё раз и сохраните их."
+          }
+        }
+      }
+    },
+    "Disable two-factor authentication?": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выключить двухфакторную аутентификацию?"
+          }
+        }
+      }
+    },
+    "Confirm with your password and a current authentication code. Password sign-in will no longer ask for the second factor.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подтвердите действие паролем и текущим кодом. После этого вход по паролю перестанет требовать второй фактор."
+          }
+        }
+      }
+    },
+    "Generate new recovery codes?": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Создать новые резервные коды?"
+          }
+        }
+      }
+    },
+    "Confirm with your password and a current authentication code. All old recovery codes will stop working.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подтвердите действие паролем и текущим кодом. Все старые резервные коды перестанут работать."
+          }
+        }
+      }
+    },
+    "Use the authenticator code or one recovery code": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Используйте код из аутентификатора или один резервный код"
+          }
+        }
+      }
+    },
+    "Step %lld of 4": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Шаг %lld из 4"
+          }
+        }
+      }
+    },
+    "Protect your account": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Защитите аккаунт"
+          }
+        }
+      }
+    },
+    "After you turn this on, password sign-in will also ask for a temporary code from an app on your device. Your other devices will be signed out.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "После включения вход по паролю потребует ещё и временный код из приложения на вашем устройстве. На остальных устройствах нужно будет войти заново."
+          }
+        }
+      }
+    },
+    "Use an app for one-time codes": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Используйте приложение для одноразовых кодов"
+          }
+        }
+      }
+    },
+    "If you already use one of these apps, you do not need to install another one.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Если вы уже пользуетесь одним из этих приложений, новое не нужно."
+          }
+        }
+      }
+    },
+    "I have an app": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У меня есть приложение"
+          }
+        }
+      }
+    },
+    "Connect the authenticator": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подключите приложение"
+          }
+        }
+      }
+    },
+    "Add this account in your authenticator app.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Добавьте этот аккаунт в приложение для кодов."
+          }
+        }
+      }
+    },
+    "Open in app": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть в приложении"
+          }
+        }
+      }
+    },
+    "If nothing opened, copy the key and add the account manually.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Если ничего не открылось, скопируйте ключ и добавьте аккаунт вручную."
+          }
+        }
+      }
+    },
+    "Key to enter manually": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ключ для ввода вручную"
+          }
+        }
+      }
+    },
+    "Copy key": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопировать ключ"
+          }
+        }
+      }
+    },
+    "Copied for 2 minutes": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопировано на 2 минуты"
+          }
+        }
+      }
+    },
+    "Show QR for another device": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать QR для другого устройства"
+          }
+        }
+      }
+    },
+    "Hide QR": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скрыть QR"
+          }
+        }
+      }
+    },
+    "In the app, choose Add account and scan this QR code.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В приложении выберите добавление аккаунта и отсканируйте этот QR-код."
+          }
+        }
+      }
+    },
+    "QR code for an authenticator app": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR-код для приложения-аутентификатора"
+          }
+        }
+      }
+    },
+    "The QR code and this key are the secret itself. Do not share, upload or open them anywhere else.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR-код и этот ключ — сам секрет. Не показывайте, не загружайте и не открывайте их нигде, кроме приложения-аутентификатора."
+          }
+        }
+      }
+    },
+    "Hidden while the screen is being recorded or shared.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скрыто, пока экран записывается или транслируется."
+          }
+        }
+      }
+    },
+    "Continue": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Продолжить"
+          }
+        }
+      }
+    },
+    "Back": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Назад"
+          }
+        }
+      }
+    },
+    "Check the connection": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверьте подключение"
+          }
+        }
+      }
+    },
+    "The app now shows a new 6-digit code every 30 seconds. Enter the current code to finish.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Теперь приложение каждые 30 секунд показывает новый 6-значный код. Введите текущий код, чтобы завершить настройку."
+          }
+        }
+      }
+    },
+    "Check the status": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверить состояние"
+          }
+        }
+      }
+    },
+    "Save recovery codes": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохраните резервные коды"
+          }
+        }
+      }
+    },
+    "Two-factor authentication is on. Your other devices were signed out.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Двухфакторная аутентификация включена. На остальных устройствах нужно войти заново."
+          }
+        }
+      }
+    },
+    "If the device with the app is unavailable, one of these codes will let you sign in. Each code works once. They are shown only now.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Если устройство с приложением будет недоступно, войти поможет один из этих кодов. Каждый работает один раз. Они показываются только сейчас."
+          }
+        }
+      }
+    },
+    "Code %lld: %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Код %1$lld: %2$@"
+          }
+        }
+      }
+    },
+    "Copy codes": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопировать коды"
+          }
+        }
+      }
+    },
+    "Recovery codes": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Резервные коды"
+          }
+        }
+      }
+    },
+    "Share": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поделиться"
+          }
+        }
+      }
+    },
+    "I saved the codes": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Я сохранил коды"
+          }
+        }
+      }
+    },
+    "Save the codes first": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сначала сохраните коды"
+          }
+        }
+      }
+    },
+    "These codes will not be shown again. Close without saving only if you understand that you will need to generate new ones.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эти коды больше не будут показаны. Закрывайте без сохранения, только если понимаете, что придётся выпустить новые."
+          }
+        }
+      }
+    },
+    "Back to the codes": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вернуться к кодам"
+          }
+        }
+      }
+    },
+    "Close without saving": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закрыть без сохранения"
+          }
+        }
+      }
+    },
+    "The authentication code is wrong or was already used.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Код подтверждения неверный или уже использован."
+          }
+        }
+      }
+    },
+    "Wrong password.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Неверный пароль."
+          }
+        }
+      }
+    },
+    "Set a password before enabling two-factor authentication: “Forgot password?” on the sign-in screen emails you a link.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сначала задайте пароль, чтобы включить двухфакторную аутентификацию: «Забыли пароль?» на экране входа пришлёт ссылку на почту."
+          }
+        }
+      }
+    },
+    "This two-factor setup has expired. Start it again and add the new key to the app.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Время этой настройки двухфакторной аутентификации истекло. Начните её заново и добавьте в приложение новый ключ."
+          }
+        }
+      }
+    },
+    "Two-factor authentication is required for administrators and can’t be turned off.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Для администраторов двухфакторная аутентификация обязательна, отключить её нельзя."
+          }
+        }
+      }
+    },
+    "The server still asks to confirm it’s you. Try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер снова просит подтвердить, что это вы. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "The server’s answer didn’t arrive, so it’s not clear whether this worked. Check your connection and try again.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ответ сервера не пришёл, поэтому неясно, сработало ли это. Проверьте подключение и попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "Confirm it’s you": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подтвердите, что это вы"
+          }
+        }
+      }
+    },
+    "Enter your password to continue. You won’t be asked again for 10 minutes.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Введите пароль, чтобы продолжить. Следующие 10 минут спрашивать снова не будем."
+          }
+        }
+      }
+    },
+    "Your account has no password, so we’ll email you a 6-digit code to confirm it’s you.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У аккаунта нет пароля, поэтому пришлём на почту 6-значный код для подтверждения."
+          }
+        }
+      }
+    },
+    "We emailed you a 6-digit code. It works once, for 10 minutes.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Мы отправили на почту 6-значный код. Он срабатывает один раз и действует 10 минут."
+          }
+        }
+      }
+    },
+    "A letter with a 6-digit code may be on its way. If it has arrived, enter the newest code.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Письмо с 6-значным кодом, возможно, уже в пути. Если оно пришло, введите самый новый код."
+          }
+        }
+      }
+    },
+    "Didn’t get it? Check spam, or send a new code in a minute.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не пришло? Проверьте спам или запросите новый код через минуту."
+          }
+        }
+      }
+    },
+    "Email me a code": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прислать код"
+          }
+        }
+      }
+    },
+    "Send a new code": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прислать новый код"
+          }
+        }
+      }
+    },
+    "Send a new code (in %lld s)": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прислать новый код (через %lld с)"
+          }
+        }
+      }
+    },
+    "Send a new code (in %lld min)": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прислать новый код (через %lld мин)"
+          }
+        }
+      }
+    },
+    "Incorrect password or code.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Неверный пароль или код."
+          }
+        }
+      }
+    },
+    "Your account confirms it’s you another way: it is shown here now.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ваш аккаунт подтверждается другим способом: он теперь показан здесь."
+          }
+        }
+      }
+    },
+    "A new code can’t be sent yet. The wait is on the button.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новый код пока прислать нельзя. Сколько ждать, написано на кнопке."
+          }
+        }
+      }
+    },
+    "Confirmation codes by email are unavailable right now. Try again later.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Коды подтверждения по почте сейчас недоступны. Попробуйте позже."
+          }
+        }
+      }
+    },
+    "You can try again now.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Теперь можно попробовать снова."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -54,6 +54,17 @@ struct ProfileView: View {
                         .buttonStyle(.bordered)
                         .accessibilityHint("Shows where your account is signed in")
                     }
+                    if let twoFactor = session.twoFactorSettings {
+                        NavigationLink {
+                            SecurityView(settings: twoFactor)
+                                .id(ObjectIdentifier(twoFactor))
+                        } label: {
+                            Label("Security", systemImage: "lock.shield")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityHint("Shows two-factor authentication")
+                    }
                     if let linkedAccounts = session.linkedAccounts {
                         NavigationLink {
                             LinkedAccountsView(accounts: linkedAccounts)
