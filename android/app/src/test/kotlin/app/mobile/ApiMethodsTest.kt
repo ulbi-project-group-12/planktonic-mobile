@@ -14,6 +14,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.lang.reflect.Method
 
 /**
  * Retrofit looks for the converters of a method at its first call, so a type without a serializer
@@ -39,11 +40,34 @@ class ApiMethodsTest {
 
     @Test
     fun everyHandWrittenMethodCanBeCalled() {
-        val apis = listOf(
+        val sources = File("src/main/kotlin").walk().filter { it.extension == "kt" }.map { it.readText() }
+            .filter { "retrofit2.http." in it }.toList()
+        // Every top-level interface of those files with a Retrofit annotation on a method.
+        val apis = sources.flatMap { source ->
+            val pkg = PACKAGE.find(source)!!.groupValues[1]
+            INTERFACE.findAll(source).map { Class.forName("$pkg.${it.groupValues[1]}") }.toList()
+        }.filter { api -> api.declaredMethods.any(::isRequest) }
+
+        val known = listOf(
             AppleAndroidApi::class.java, EmailLinkSignInApi::class.java, GoogleApi::class.java,
             PasskeyApi::class.java, PasskeySignInApi::class.java, PushDevicesApi::class.java,
         )
-
+        assertTrue("the search missed an API: $apis", apis.containsAll(known))
+        // A nested interface would be passed over: then there are more annotations than methods found.
+        assertEquals(
+            "a request of a hand-written API was not found",
+            sources.sumOf { REQUEST.findAll(it).count() },
+            apis.sumOf { api -> api.declaredMethods.count(::isRequest) },
+        )
         assertEquals(emptyList<String>(), failures(apis))
+    }
+
+    private fun isRequest(method: Method) =
+        method.annotations.any { it.annotationClass.java.name.startsWith("retrofit2.http.") }
+
+    private companion object {
+        val PACKAGE = Regex("""^package (\S+)""", RegexOption.MULTILINE)
+        val INTERFACE = Regex("""^(?:\w+ )*interface (\w+)""", RegexOption.MULTILINE)
+        val REQUEST = Regex("""^\s*@(?:retrofit2\.http\.)?(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|HTTP)\b""", RegexOption.MULTILINE)
     }
 }
