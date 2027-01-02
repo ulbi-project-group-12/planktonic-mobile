@@ -347,6 +347,13 @@ Versions without a path in their filter leave its links to the browser.
     A text whose answer was lost is added to `expected`, so it is nobody else's. Typed text stays through Back, rotation, a live event and the process's end (`ProjectDrafts.kt`: the five forms changed last) until it is saved or discarded.
   - `projects/NewProjects.kt` creates. The route has no idempotency key, but a key is one in the workspace: after a lost answer the project of that key is asked for, and named if it has the name that was sent and was not in
     the list before. Another key is not sent before that is known. The offer goes when the project or its workspace is refused; an answer asked before a refusal says nothing, in all of `projects/`. A request that the server takes up only after that check can still make a project: nothing tells that one, but the list shows it.
+- **Members of a workspace** (UL-627): "Members" in the menu of the workspaces opens the list, in the chats tab like the screens of projects (`ui/workspace/WorkspaceMembersScreen.kt`). The dots are those of `PresenceRepository`;
+  where presence is not known there are none. People whose account is blocked are not asked for.
+  - `workspace/WorkspaceMemberRights.kt` copies the rights of the api's `access.service.ts`: the owner changes roles between admin and member and removes anybody else, an admin removes members. A role that the app does not know gives nothing.
+    What the menu of a person offers is a list of `MemberAction`.
+  - `workspace/WorkspaceMembersRepository.kt` shows nothing before the server said it. Rows and the reader's role come from one read, asked for after the last connect, refusal and answer to a change. A change goes out once; a 403, a 409,
+    a person who is gone and a lost answer are followed by exactly one read, and a 403 takes the controls at once. A removal repeated after a lost answer that finds nobody is done.
+  - A refused workspace goes the way of all (`hearingWorkspace`); after a connect the rows go by "Lists after a connect".
 - **One way to open a conversation** (UL-619): a tapped notification, an accepted invitation, "New message" and "New channel"
   hand it to the shell through `chats/ChannelOpenings.kt`. Each wish has a number from the moment the user asked, and the
   newest wins, whichever is ready first; a conversation or channel just created also gives way to a newer wish that has led nowhere yet.
