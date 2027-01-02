@@ -78,6 +78,31 @@ class NotificationsViewModelTest {
         assertEquals(listOf("team backend at 7"), screens.opened)
     }
 
+    /** Whoever taps a row that leads nowhere is done with the one before it, also when that has failed. The check mark and "Read all" say nothing of where to go. */
+    @Test
+    fun `a tap on a row that leads nowhere ends the lookup of another`() = notificationScreens { screens ->
+        add(ServerNotification(5, "general", isDeleted = true), ServerNotification(6, "general", isDeleted = true), screens = screens)
+        held += "look"
+        screens.tap(1)
+        screens.model.markRead(screens.row(6))
+        now()
+        assertEquals("still looked up", screens.row(1).id, screens.model.opening.value?.id)
+        screens.tap(5)
+        assertNull(screens.model.opening.value)
+        release("look")
+        later(60_000)
+        assertTrue("${screens.opened}", screens.opened.isEmpty())
+        assertFalse(screens.row(5).isUnread)
+
+        fail("look", httpError(500))
+        screens.tap(1)
+        screens.model.readAll()
+        now()
+        assertTrue(screens.model.opening.value!!.hasFailed)
+        screens.tap(5)
+        assertNull("nothing is left to try again", screens.model.opening.value)
+    }
+
     @Test
     fun `the answer for an earlier tap leaves the later one waiting`() = notificationScreens { screens ->
         held += "look"

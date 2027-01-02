@@ -96,17 +96,17 @@ class NotificationsViewModel @Inject constructor(
 
     /**
      * The server says first whether the reader may still see it, and where it is. One is looked up at a time: a second tap on the same row does nothing, and
-     * another row takes its place. An answer that comes after the user went elsewhere opens and says nothing.
+     * another row takes its place, also one that leads nowhere. An answer that comes after the user went elsewhere opens and says nothing.
      *
      * It is read from the tap on, whatever becomes of the opening, as on the web; the opening does not wait for that.
      */
     fun open(row: NotificationRow, openTask: OpenTask) {
         center.markRead(row.id)
-        val target = row.target ?: return
         val signIn = signIns.current ?: return
         val isOut = looking?.isActive == true && openings.isNewest(wish)
         if (isOut && openingState.value?.id == row.id) return
         forget()
+        val target = row.target ?: return
         val asked = openings.ask()
         wish = asked
         openingState.value = NotificationOpening(row.id)

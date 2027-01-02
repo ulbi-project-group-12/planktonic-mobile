@@ -292,6 +292,34 @@ class TaskReadTest {
         scope.cancel()
     }
 
+    /** The same when the project was being read already as "Create" was pressed. */
+    @Test
+    fun aCreateThatJoinsAReadWaitsForItsNextJobToo() = runTest {
+        val tasks = repository()
+        tasks.activate(tokens.current.signIn, "team")
+        api.list = { _, _ -> throw httpError(404, """{"code":"project.not_found"}""") }
+        tasks.readList("team", "WEB")
+        runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        api.list = { _, _ -> gate.await(); emptyList() }
+        tasks.readList("team", "WEB")
+        runCurrent()
+        val before = api.listCalls.size
+        val controller = NewTaskController(tasks, tokens.current.signIn, "team", "WEB", deadlineMs = 30_000)
+        controller.updateTitle("new")
+        val press = async { controller.submit { _, _ -> } }
+        runCurrent()
+        assertEquals("it joins the one that is out", before, api.listCalls.size)
+        tasks.connected()
+        runCurrent()
+        assertTrue("it waits", press.isActive && controller.state.value.waiting)
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(press.await())
+        assertEquals(1, api.createCalls.size)
+        scope.cancel()
+    }
+
     /** A request that no cancel stops: what is asked for after the connect does not wait for it, and its end is not that of the new one. */
     @Test
     fun theEndOfAReplacedReadEndsNothing() = runTest {

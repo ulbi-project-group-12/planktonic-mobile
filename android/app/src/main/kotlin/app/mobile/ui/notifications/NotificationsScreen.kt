@@ -248,8 +248,8 @@ private fun FloatingProblem(content: @Composable () -> Unit) {
 }
 
 /**
- * One node for TalkBack. A tap opens what the row is about, which also marks it as read; one that leads nowhere is only marked. The button marks it without
- * opening, as on the web; for TalkBack that is an action of the row.
+ * One node for TalkBack. A tap opens what the row is about, which also marks it as read; one that leads nowhere is marked, and ends the opening
+ * of another. The button marks it without opening, as on the web; for TalkBack that is an action of the row.
  */
 @Composable
 private fun NotificationItem(row: NotificationRow, isOpening: Boolean, onOpen: () -> Unit, onRead: () -> Unit) {
@@ -260,7 +260,7 @@ private fun NotificationItem(row: NotificationRow, isOpening: Boolean, onOpen: (
     val readLabel = stringResource(R.string.notifications_mark_read)
     val click = when {
         row.target != null -> Modifier.clickable(onClickLabel = stringResource(R.string.notifications_open), role = Role.Button, onClick = onOpen)
-        row.isUnread -> Modifier.clickable(onClickLabel = readLabel, role = Role.Button, onClick = onRead)
+        row.isUnread -> Modifier.clickable(onClickLabel = readLabel, role = Role.Button, onClick = onOpen)
         else -> Modifier
     }
     Row(

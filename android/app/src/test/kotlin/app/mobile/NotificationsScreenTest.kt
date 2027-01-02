@@ -506,6 +506,8 @@ class NotificationsScreenTest {
         row.performTouchInput { click(centerLeft + androidx.compose.ui.geometry.Offset(60.dp.toPx(), 0f)) }
         assertEquals(listOf("read 1", "read 1", "open 1"), pressed)
         node("Unread. Someone mentioned you in a channel").assert(SemanticsMatcher("is called by what it does") { it.config[SemanticsActions.OnClick].label == "Mark read" }).performClick()
+        assertEquals("the tap says that the reader is done with the one before", "open 5", pressed.last())
+        node("Unread. Someone mentioned you in a channel").performTouchInput { click(centerRight - androidx.compose.ui.geometry.Offset(28.dp.toPx(), 0f)) }
         assertEquals("read 5", pressed.last())
         // Read ones have none of it.
         assertFalse(SemanticsActions.CustomActions in node("Someone assigned you").fetchSemanticsNode().config)
