@@ -322,12 +322,15 @@ class SearchRepository @Inject constructor(
 
     /** What the reader may not have any more goes, from the filters too. */
     private fun prune() {
+        checkWorkspace()
         val hits = value.hits
         if (hits != null) value = value.copy(hits = hits.filterNot { isLost(it.channelId) })
         applyFilters(value.filters)
     }
 
     private fun keep(filters: SearchFilters): SearchFilters {
+        // A refused workspace has all its channels closed, and nothing says which of them are lost: what was picked waits for it.
+        if (isShut) return filters
         var kept = filters
         if (kept.projectId != null && offered?.contains(kept.projectId) == false) kept = kept.withProject(null)
         if (kept.channelId?.let(::isLost) == true) kept = kept.copy(channelId = null)

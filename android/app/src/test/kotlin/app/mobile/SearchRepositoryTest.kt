@@ -427,4 +427,47 @@ class SearchRepositoryTest {
         now()
         assertEquals(2, server.asked.size)
     }
+
+    @Test
+    fun theFiltersWaitForARefusedWorkspace() = searchWorld {
+        val filters = SearchFilters(projectId = WEB, channelId = GENERAL)
+        apply(filters)
+        submit("deploy")
+        tasks.closeWorkspaceInWrite("team", this)
+        assertEquals(filters, state.filters)
+        search.retry()
+        now()
+        assertEquals(filters, state.filters)
+        assertEquals(GENERAL, server.asked.last().channelIds?.single().toString())
+        assertEquals(listOf<Long?>(1, 2), hits())
+    }
+
+    @Test
+    fun theWaitOfALimitIsTheReadersInEveryWorkspace() = searchWorld {
+        fail(limited(3_000))
+        submit("deploy")
+        search.openWorkspace("other")
+        server.answer = { searchPage(1) }
+        submit("deploy")
+        assertEquals(1, server.asked.size)
+        assertEquals(SearchFailure.RATE_LIMITED, state.failure)
+        later(3_000)
+        submit("release")
+        assertEquals(2, server.asked.size)
+    }
+
+    @Test
+    fun hitsGoAfterTwoSecondsAlsoWhenTheRereadMayNotLeave() = searchWorld {
+        server.answer = { if (it.cursor == null) searchPage(1, next = "c1") else throw limited(9_000) }
+        submit("deploy")
+        search.loadMore()
+        now()
+        connect()
+        assertEquals(2, server.asked.size)
+        assertEquals(listOf<Long?>(1), hits())
+        later(2_000)
+        assertNull(state.hits)
+        assertEquals(SearchFailure.RATE_LIMITED, state.failure)
+        assertEquals("deploy", state.query)
+    }
 }
