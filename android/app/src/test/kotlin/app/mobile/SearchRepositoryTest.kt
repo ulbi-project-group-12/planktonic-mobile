@@ -470,4 +470,13 @@ class SearchRepositoryTest {
         assertEquals(SearchFailure.RATE_LIMITED, state.failure)
         assertEquals("deploy", state.query)
     }
+
+    @Test
+    fun hitsGoWhenAnotherRequestHearsThatTheWorkspaceIsRefused() = searchWorld {
+        submit("deploy")
+        tasks.closeWorkspaceInWrite("team", this)
+        assertNull(state.hits)
+        assertEquals(SearchFailure.WORKSPACE_GONE, state.failure)
+        assertEquals("deploy", state.query)
+    }
 }

@@ -95,12 +95,12 @@ class SearchWorld(val test: TestScope, val scope: CoroutineScope) {
     }
     val tasks = TaskRepository(SessionApi(FakeTasksApi()), SessionApi(FakeTasksApi()), tokens.signIns, scope)
     val users = FakeCurrentUserDao().apply { user.value = CurrentUserEntity("$ME", "me@example.com", "Me", true, null, "UTC") }
+    val conversationDao = FakeConversationDao()
     /** It is the one that closes what a refused workspace has. */
     private val messages = MessageRepository(
-        FakeMessageDao(), SessionApi(FakeMessagesApi(pageSize = 10)), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 0L }, tokens.signIns, DepartedChats(), tasks = tasks,
+        FakeMessageDao(conversationDao), SessionApi(FakeMessagesApi(pageSize = 10)), SessionApi(workspaceApi), users, FakeSendScheduler(), Clock { 0L }, tokens.signIns, DepartedChats(), tasks = tasks,
     )
     val closed = messages.closedChannels
-    val conversationDao = FakeConversationDao()
     val projects = ProjectRepository()
     val conversations = ConversationRepository(
         conversationDao, SessionApi(channelsApi), SessionApi(workspaceApi), users, SessionApi(FakeReadStateApi()), tokens.signIns,
