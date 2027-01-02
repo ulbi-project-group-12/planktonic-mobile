@@ -62,7 +62,7 @@ internal fun TwoFactorRecoveryScreen(state: RecoveryState, onRequest: () -> Unit
             Text(stringResource(R.string.two_factor_recovery_back))
         }
         // Below the buttons: where it all fits, neither moves when a text appears.
-        RecoveryResult(state.warning, state.form.result, retryIn)
+        RecoveryResult(state.warning, state.form.result, state.form.busy, retryIn)
     }
 }
 
@@ -72,10 +72,11 @@ internal fun recoveryTime(at: Instant, locale: Locale, zone: ZoneId = ZoneId.sys
 
 /** The limits last for minutes or a day: only a wait that ends within the minute is counted down. */
 @Composable
-private fun RecoveryResult(warning: AuthResult?, result: AuthResult?, retryIn: Int) {
+private fun RecoveryResult(warning: AuthResult?, result: AuthResult?, busy: Boolean, retryIn: Int) {
     // On a short screen or with large text it is below the fold: scrolled to, or nothing tells the user.
     val view = remember { BringIntoViewRequester() }
-    LaunchedEffect(warning, result) { if (warning != null || result != null) view.bringIntoView() }
+    // With each answer, also one that says the same again; not at the tap, which changes the result too.
+    LaunchedEffect(warning, result, busy) { if (!busy && (warning != null || result != null)) view.bringIntoView() }
     // Always there: TalkBack reads what changes in a live region, not a new one.
     Column(
         Modifier.bringIntoViewRequester(view).semantics { liveRegion = LiveRegionMode.Polite },

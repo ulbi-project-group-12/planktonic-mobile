@@ -19,6 +19,9 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
@@ -310,6 +313,23 @@ class TwoFactorRecoveryScreenTest {
         show()
         recovery = recovery.copy(open = true)
         assertWholeOnScreen(R.string.error_two_factor_recovery_mail_unavailable)
+    }
+
+    @Test
+    @Config(qualifiers = "ru-w640dp-h360dp-land")
+    fun theSameWarningAgainIsScrolledIntoViewWithTheAnswer() {
+        val warned = RecoveryState(open = true, warning = AuthResult.RecoveryUnconfirmed)
+        recovery = warned.copy(form = FormState(busy = true), warning = null)
+        show()
+        recovery = warned
+        assertWholeOnScreen(R.string.error_two_factor_recovery_unconfirmed)
+        // Back to the top by hand, then Send.
+        repeat(3) { compose.onRoot().performTouchInput { swipeDown() } }
+        compose.waitForIdle()
+        recovery = warned.copy(form = FormState(busy = true))
+        compose.waitForIdle()
+        recovery = warned
+        assertWholeOnScreen(R.string.error_two_factor_recovery_unconfirmed)
     }
 
     private val mayBeOut = "Couldn’t get the server’s answer. The letter may already be on its way: check your email before you try again."
