@@ -1116,4 +1116,25 @@
     <string name="project_create_unknown">Ответ не пришёл: проект с ключом %1$s мог создаться. Можно попробовать ещё раз с тем же ключом — второго проекта не будет.</string>
     <string name="project_create_unchecked">Не удалось проверить, создался ли предыдущий проект, поэтому новый не отправлен. Попробуйте ещё раз.</string>
     <string name="project_create_found">Проект «%1$s» (%2$s) теперь есть в пространстве. Возможно, это тот, что вы создавали.</string>
+    <string name="members_title">Участники</string>
+    <string name="members_loading">Загрузка участников</string>
+    <string name="members_load_failed">Не удалось загрузить участников</string>
+    <string name="members_empty">Пока нет участников</string>
+    <string name="members_role_owner">Владелец</string>
+    <string name="members_role_admin">Админ</string>
+    <string name="members_role_member">Участник</string>
+    <string name="members_actions">Действия: %1$s</string>
+    <string name="members_message">Написать</string>
+    <string name="members_message_failed">Не удалось открыть переписку</string>
+    <string name="members_set_role">Роль: %1$s</string>
+    <string name="members_role_failed">Не удалось изменить роль</string>
+    <string name="members_remove">Убрать</string>
+    <string name="members_remove_title">Убрать из пространства?</string>
+    <string name="members_remove_body">%1$s потеряет доступ к пространству, его проектам и каналам, а задачи этого человека останутся без исполнителя. Вернуться можно будет по новому приглашению.</string>
+    <string name="members_remove_failed">Не удалось убрать участника</string>
+    <string name="members_forbidden">Нет прав на это изменение, или роль участника уже другая.</string>
+    <string name="members_changed">Роль этого участника только что изменили. Ваше изменение не выполнено.</string>
+    <string name="members_left">Участник больше не состоит в пространстве.</string>
+    <string name="members_role_unknown">Сервер не ответил: роль могла измениться (%1$s). Проверьте список, прежде чем пробовать ещё раз.</string>
+    <string name="members_remove_unknown">Сервер не ответил: возможно, участник уже убран (%1$s). Проверьте список, прежде чем пробовать ещё раз.</string>
 </resources>

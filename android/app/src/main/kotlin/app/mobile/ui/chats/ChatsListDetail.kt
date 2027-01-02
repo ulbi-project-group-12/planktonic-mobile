@@ -160,12 +160,17 @@ data class ProjectEditKey(val slug: String, val key: String) : NavKey
 @Serializable
 data class NewProjectKey(val slug: String) : NavKey
 
-/** The screens of the projects of the workspace [slug] (UL-631). */
+/** The people of a workspace (UL-627). */
+@Serializable
+data class WorkspaceMembersKey(val slug: String) : NavKey
+
+/** The screens of the workspace [slug] that stand in the place of a conversation: its projects (UL-631) and its people (UL-627). */
 class ProjectScreens(
     val slug: String?,
     val overview: @Composable (projectKey: String, onBack: (() -> Unit)?, onEdit: () -> Unit, onTasks: () -> Unit) -> Unit,
     val edit: @Composable (projectKey: String, onBack: () -> Unit) -> Unit,
     val new: @Composable (onBack: () -> Unit, onOpen: (projectKey: String) -> Unit) -> Unit,
+    val members: @Composable (onBack: (() -> Unit)?) -> Unit = {},
 )
 
 private val NavKey.projectSlug: String?
@@ -173,6 +178,7 @@ private val NavKey.projectSlug: String?
         is ProjectKey -> slug
         is ProjectEditKey -> slug
         is NewProjectKey -> slug
+        is WorkspaceMembersKey -> slug
         else -> null
     }
 
@@ -189,7 +195,13 @@ fun NavBackStack<NavKey>.openNewProject(slug: String) {
     add(NewProjectKey(slug))
 }
 
-/** The screens of projects of any other workspace than [slug] go. True when there were some. */
+fun NavBackStack<NavKey>.openMembers(slug: String) {
+    if (lastOrNull() == WorkspaceMembersKey(slug)) return
+    closeChannel()
+    add(WorkspaceMembersKey(slug))
+}
+
+/** The [ProjectScreens] of any other workspace than [slug] go. True when there were some. */
 fun NavBackStack<NavKey>.keepProjectsOf(slug: String): Boolean = removeAll { it.projectSlug.let { of -> of != null && of != slug } }
 
 private fun NavBackStack<NavKey>.openNotifications() {
@@ -310,6 +322,9 @@ fun ChatsListDetail(
             }
             entry<NewProjectKey>(metadata = ListDetailSceneStrategy.detailPane()) { key ->
                 if (key.slug == projects?.slug) projects.new({ backStack.remove(key) }, { backStack.openProject(key.slug, it) })
+            }
+            entry<WorkspaceMembersKey>(metadata = ListDetailSceneStrategy.detailPane()) { key ->
+                if (key.slug == projects?.slug) projects.members(if (twoPane) null else ({ backStack.remove(key) }))
             }
             // The scene keeps the last panes there is room for: beside the conversation the list goes.
             entry<ThreadKey>(metadata = ListDetailSceneStrategy.extraPane()) { key ->

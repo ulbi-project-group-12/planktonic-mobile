@@ -56,6 +56,7 @@ fun WorkspaceGate(
     viewModel: WorkspaceViewModel = viewModel(),
     /** Null while the user may not create a project in the workspace (UL-631). */
     onNewProject: (() -> Unit)? = null,
+    onMembers: () -> Unit = {},
     content: @Composable (state: WorkspacesState, switcher: @Composable () -> Unit) -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -86,6 +87,7 @@ fun WorkspaceGate(
                 onCreate = viewModel::startCreate,
                 onJoin = { joining = true },
                 onNewProject = onNewProject,
+                onMembers = onMembers,
             )
         }
     }
@@ -95,7 +97,7 @@ fun WorkspaceGate(
 }
 
 @Composable
-fun WorkspaceSwitcher(state: WorkspacesState, onSelect: (String) -> Unit, onCreate: () -> Unit, onJoin: () -> Unit, onNewProject: (() -> Unit)? = null) {
+fun WorkspaceSwitcher(state: WorkspacesState, onSelect: (String) -> Unit, onCreate: () -> Unit, onJoin: () -> Unit, onNewProject: (() -> Unit)? = null, onMembers: () -> Unit = {}) {
     var open by rememberSaveable { mutableStateOf(false) }
     Box {
         TextButton(onClick = { open = true }) {
@@ -120,6 +122,10 @@ fun WorkspaceSwitcher(state: WorkspacesState, onSelect: (String) -> Unit, onCrea
                 )
             }
             HorizontalDivider()
+            DropdownMenuItem(text = { Text(stringResource(R.string.members_title)) }, onClick = {
+                open = false
+                onMembers()
+            })
             // As it was when the menu opened: an answer that comes meanwhile moves no item under the finger (UL-836).
             val hasNewProject = remember { onNewProject != null }
             if (hasNewProject) DropdownMenuItem(text = { Text(stringResource(R.string.project_new)) }, enabled = onNewProject != null, onClick = {

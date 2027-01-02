@@ -458,7 +458,7 @@ private fun ColumnScope.Form(hasNotices: Boolean, fields: @Composable ColumnScop
 
 /** An error, told once: it stays the same node while nothing else is to be said. */
 @Composable
-private fun Told(text: String) = Text(
+internal fun Told(text: String) = Text(
     text,
     color = MaterialTheme.colorScheme.error,
     style = MaterialTheme.typography.bodyMedium,
@@ -468,7 +468,7 @@ private fun Told(text: String) = Text(
 /** The title takes the focus of TalkBack and of a keyboard when the screen opens. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Frame(title: String, onBack: (() -> Unit)?, isBusy: Boolean = false, actions: @Composable RowScope.() -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun Frame(title: String, onBack: (() -> Unit)?, isBusy: Boolean = false, actions: @Composable RowScope.() -> Unit, content: @Composable ColumnScope.() -> Unit) {
     val heading = remember { FocusRequester() }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TopAppBar(
