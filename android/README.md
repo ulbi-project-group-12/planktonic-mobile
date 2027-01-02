@@ -344,9 +344,9 @@ Versions without a path in their filter leave its links to the browser.
     without a code decides nothing. It has its own `TaskAccess`, since a workspace admin sees projects whose tasks are closed to them (`ProjectWord` is what the tasks tell it). A 403 of a save takes the right only.
     After a connect the page goes by "Lists after a connect", with 10 s instead of two (`PAGE_LIMIT_MS`, as the web's pages); what is typed stays in view, and saving waits.
   - A save sends only what was changed, with the stored texts the person has seen (`expected`, at most 10). A 409 `project.version_conflict` saved nothing: both texts are shown, and "Save mine" agrees to the one that was shown, no newer one.
-    A text whose answer was lost is added to `expected`, so it is nobody else's. Typed text stays through Back, rotation, a live event and the process's end (`ProjectDrafts.kt`: five forms) until it is saved or discarded.
+    A text whose answer was lost is added to `expected`, so it is nobody else's. Typed text stays through Back, rotation, a live event and the process's end (`ProjectDrafts.kt`: the five forms changed last) until it is saved or discarded.
   - `projects/NewProjects.kt` creates. The route has no idempotency key, but a key is one in the workspace: after a lost answer the project of that key is asked for, and named if it has the name that was sent and was not in
-    the list before. Another key is not sent before that is known. A request that the server takes up only after that check can still make a project: nothing tells that one, but the list shows it.
+    the list before. Another key is not sent before that is known. The offer goes when the project or its workspace is refused; an answer asked before a refusal says nothing, in all of `projects/`. A request that the server takes up only after that check can still make a project: nothing tells that one, but the list shows it.
 - **One way to open a conversation** (UL-619): a tapped notification, an accepted invitation, "New message" and "New channel"
   hand it to the shell through `chats/ChannelOpenings.kt`. Each wish has a number from the moment the user asked, and the
   newest wins, whichever is ready first; a conversation or channel just created also gives way to a newer wish that has led nowhere yet.

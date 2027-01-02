@@ -359,6 +359,37 @@ class ProjectShellTest {
     }
 
     @Test
+    fun aCutTextIsToldUntilItIsChangedItself() {
+        val tokens = signedInStore()
+        val first = Process(tokens)
+        first.viewModel.typeNewName("Web App")
+        first.viewModel.typeNewDescription("a".repeat(1_001))
+        val next = Process(tokens, first.saved())
+        next.viewModel.typeNewKey("WEB")
+        next.viewModel.typeNewName("Web")
+        assertTrue(next.world.form.form.isCut)
+        val third = Process(tokens, next.saved())
+        assertTrue("also in the process after it", third.viewModel.newProject.value.form.isCut)
+        third.viewModel.typeNewDescription("words")
+        assertFalse(third.world.form.form.isCut)
+    }
+
+    @Test
+    fun aTextThatTheServerTakesIsSavedWhole() {
+        val tokens = signedInStore()
+        val long = "a".repeat(1_000)
+        val first = Process(tokens)
+        first.viewModel.show("team", "CORE")
+        first.viewModel.type("team", "CORE", ProjectField.DESCRIPTION, "  $long\n")
+        first.viewModel.typeNewDescription(" $long")
+        val next = Process(tokens, first.saved())
+        next.viewModel.show("team", "CORE")
+        val draft = next.world.page.edit.drafts.getValue(ProjectField.DESCRIPTION)
+        assertEquals(long to false, draft.sent to draft.isCut)
+        assertEquals(long to false, next.world.form.form.let { it.description to it.isCut })
+    }
+
+    @Test
     fun brokenSavedTextIsNoCrash() {
         val process = Process(saved = mapOf(ProjectDrafts.SAVED to "{no"))
         process.viewModel.show("team", "CORE")
@@ -376,5 +407,22 @@ class ProjectShellTest {
         val saved = process.saved()[ProjectDrafts.SAVED] as String
         assertFalse(saved.contains("typed 0"))
         assertTrue((1..ProjectDrafts.MAX_FORMS).all { saved.contains("typed $it") })
+    }
+
+    @Test
+    fun anOlderFormTakesNoPlaceOfALaterOne() {
+        val process = Process()
+        val last = ProjectDrafts.MAX_FORMS + 3
+        fun saved() = Regex("typed (\\d+)").findAll(process.saved()[ProjectDrafts.SAVED] as String).map { it.groupValues[1].toInt() }.toList()
+        for (n in 0..last) {
+            process.world.server += ServerProject("P$n", "P$n")
+            process.viewModel.show("team", "P$n")
+            process.viewModel.type("team", "P$n", ProjectField.NAME, "typed $n")
+            assertEquals((0..n).toList().takeLast(ProjectDrafts.MAX_FORMS), saved())
+        }
+        process.viewModel.dropEdit("team", "P$last")
+        assertEquals("there is room for an older one again", (0 until last).toList().takeLast(ProjectDrafts.MAX_FORMS), saved())
+        process.viewModel.type("team", "P0", ProjectField.NAME, "typed 0 again")
+        assertEquals(0, saved().last())
     }
 }

@@ -59,7 +59,7 @@ class ProjectWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedI
         list = { listOf(workspace("team"), workspace("other")) }
         projects = { slug -> request("list") { if (!isMember) throw refusal(404, "workspace.not_found"); if (slug == "team") server.filter { it.isReadable }.map { it.row } else emptyList() } }
         get = { slug -> request("right") { if (!isMember) throw refusal(404, "workspace.not_found"); WorkspaceGetBySlug200Response(canCreate, UUID.randomUUID(), slug, if (canCreate) "ADMIN" else "MEMBER", slug) } }
-        projectByKey = { _, key -> request("read") { find(key)?.takeIf { isMember }?.detail ?: throw refusal(404, "project.not_found") } }
+        projectByKey = { _, key -> request("read") { if (!isMember) throw refusal(404, "workspace.not_found"); find(key)?.detail ?: throw refusal(404, "project.not_found") } }
         updateProject = { _, key, request ->
             updates += request
             request("save") { save(key, request) }
@@ -76,7 +76,8 @@ class ProjectWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedI
     }
 
     private fun save(key: String, request: ProjectUpdateRequest): ProjectList200ResponseInner {
-        val project = find(key)?.takeIf { isMember } ?: throw refusal(404, "project.not_found")
+        if (!isMember) throw refusal(404, "workspace.not_found")
+        val project = find(key) ?: throw refusal(404, "project.not_found")
         if (!project.canEdit) throw refusal(403, "project.update_forbidden")
         fun clashes(text: String?, stored: String, expected: List<String>?) = text != null && expected != null && stored != text && stored !in expected
         if (clashes(request.name, project.name, request.expected?.name) || clashes(request.description, project.description, request.expected?.description)) {
@@ -104,6 +105,17 @@ class ProjectWorld(scope: CoroutineScope, val tokens: MemoryTokenStore = signedI
     val core = ProjectPlace(team, "CORE")
     val page: ProjectPage get() = pages.page(core).value
     val form get() = new.state(team).value
+
+    /** Another request hears that the reader is not in the workspace, and a list that they are. */
+    suspend fun refuseWorkspace() {
+        isMember = false
+        tasks.closeWorkspace("team", tasks.asking())
+    }
+
+    suspend fun admitWorkspace() {
+        isMember = true
+        conversations.refresh("team")
+    }
 
     fun type(field: ProjectField, text: String) = pages.type(core, field, text)
     fun count(name: String) = calls.count { it == name }

@@ -15,6 +15,7 @@ import app.mobile.tasks.Place
 import app.mobile.tasks.ProjectRepository
 import app.mobile.tasks.TaskRepository
 import app.mobile.tasks.hearingWorkspace
+import app.mobile.tasks.namesNoWorkspace
 import app.mobile.tasks.trimmedByApi
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -50,9 +51,10 @@ data class NewProjectForm(
     val isKeyTouched: Boolean = false,
     val description: String = "",
     val doubt: ProjectDoubt? = null,
-    /** The end of a text was lost with the last process. */
-    val isCut: Boolean = false,
+    /** The fields whose end was lost with the last process, until they are typed in. */
+    val cut: Set<NewProjectField> = emptySet(),
 ) {
+    val isCut: Boolean get() = cut.isNotEmpty()
     val isEmpty: Boolean get() = name.isBlank() && key.isBlank() && description.isBlank() && doubt == null
 }
 
@@ -112,6 +114,7 @@ class NewProjects @Inject constructor(
 
     init {
         pages.onWorkspace = ::hearWorkspace
+        pages.onLost = ::hearLost
     }
 
     /** Under the lock of the pages, which is never taken under the one here. */
@@ -122,6 +125,11 @@ class NewProjects @Inject constructor(
             one.state.update { if (isRefused) it.copy(canCreate = null, isWorkspaceGone = true, found = null, created = null) else it.copy(isWorkspaceGone = false) }
         }
         if (!isRefused) readRight(place)
+    }
+
+    /** Under the lock of the pages. Nothing of a refused project is named; what is sent next asks for it again. */
+    private fun hearLost(place: Place, projectKey: String): Unit = synchronized(lock) {
+        kept[place]?.state?.update { if (it.found?.key == projectKey) it.copy(found = null) else it }
     }
 
     private fun keptOf(place: Place) = kept.getOrPut(place) { Kept(place) }
@@ -202,7 +210,7 @@ class NewProjects @Inject constructor(
         val one = kept[place] ?: return
         val former = one.state.value
         if (former.isLocked) return
-        val form = change(former.form).copy(isCut = false)
+        val form = change(former.form).let { it.copy(cut = it.cut - field) }
         // What was said of a key is about that one.
         val problems = former.problems - field - listOfNotNull(NewProjectField.KEY.takeIf { form.key != former.form.key }).toSet()
         show(one) { it.copy(form = form, problems = problems, failure = null) }
@@ -240,11 +248,15 @@ class NewProjects @Inject constructor(
         val former = form.doubt
         if (former != null && former.key != key && !isFoundSeen) {
             // Another key can make a second project.
-            when (val sight = look(place, former)) {
-                is Sight.Ours -> return answered(one) { it.copy(found = sight.project) }
-                Sight.Unclear -> return answered(one) { it.copy(failure = NewProjectFailure.UNCHECKED) }
-                Sight.NotOurs, Sight.Nothing -> Unit
+            val isTold = looked(one, former) { sight ->
+                when (sight) {
+                    is Sight.Ours -> { state -> state.copy(found = sight.project) }
+                    Sight.Unclear -> { state -> state.copy(failure = NewProjectFailure.UNCHECKED) }
+                    Sight.Gone -> { state -> state }
+                    Sight.NotOurs, Sight.Nothing -> null
+                }
             }
+            if (isTold) return
         }
         val doubt = former?.takeIf { it.key == key }?.let { it.copy(names = (it.names - name + name).takeLast(NAMES_MAX)) }
             ?: ProjectDoubt(key, listOf(name), wasThere = projects.current(place.signIn, place.slug)?.any { it.key == key } == true)
@@ -263,31 +275,35 @@ class NewProjects @Inject constructor(
         val made = answer?.getOrNull()
         val refusal = answer?.exceptionOrNull()?.let(::ProjectRefusal)
         // Refused since, or still: the answer is as good as lost.
-        if (made != null && pages.isNews(place, askedAt)) {
-            answered(one) { it.copy(form = NewProjectForm(), created = made) }
-            return pages.reload(place.slug)
-        }
+        if (made != null && answered(one, isDue = { pages.isNews(place, askedAt, made) }) { it.copy(form = NewProjectForm(), created = made) }) return pages.reload(place.slug)
         if (made != null || refusal == null || refusal.mayHaveLanded) {
-            val sight = look(place, doubt)
-            answered(one) {
+            looked(one, doubt) { sight ->
                 when (sight) {
-                    is Sight.Ours -> it.copy(found = sight.project)
+                    is Sight.Ours -> { state -> state.copy(found = sight.project) }
                     // Somebody else has the key, so nothing was made of this.
-                    Sight.NotOurs -> it.copy(form = it.form.copy(doubt = null), problems = mapOf(NewProjectField.KEY to ProjectTextProblem.KEY_TAKEN))
-                    Sight.Nothing, Sight.Unclear -> it.copy(failure = NewProjectFailure.UNKNOWN)
+                    Sight.NotOurs -> { state -> state.copy(form = state.form.copy(doubt = null), problems = mapOf(NewProjectField.KEY to ProjectTextProblem.KEY_TAKEN)) }
+                    Sight.Nothing, Sight.Unclear -> { state -> state.copy(failure = NewProjectFailure.UNKNOWN) }
+                    Sight.Gone -> { state -> state }
                 }
             }
             return pages.reload(place.slug)
         }
         if (refusal.isWorkspaceGone) {
+            // It comes back through the pages, as every refusal of a workspace.
             write { tasks.closeWorkspace(place.slug, askedAt) }
-            return answered(one) { it.copy(form = it.form.copy(doubt = former?.takeIf { it.key == key }), isWorkspaceGone = true) }
+            answered(one) { it.copy(form = it.form.copy(doubt = former?.takeIf { it.key == key })) }
+            return
         }
         // Nobody else can have made it under this key after a lost request of ours: it is asked who has it.
         if (refusal.isKeyTaken && former?.key == key) {
-            val sight = look(place, doubt)
-            if (sight is Sight.Ours) return answered(one) { it.copy(found = sight.project) }
-            return answered(one) { it.copy(form = it.form.copy(doubt = doubt.takeIf { sight == Sight.Unclear }), problems = mapOf(NewProjectField.KEY to ProjectTextProblem.KEY_TAKEN)) }
+            looked(one, doubt) { sight ->
+                when (sight) {
+                    is Sight.Ours -> { state -> state.copy(found = sight.project) }
+                    Sight.Gone -> { state -> state }
+                    else -> { state -> state.copy(form = state.form.copy(doubt = doubt.takeIf { sight == Sight.Unclear }), problems = mapOf(NewProjectField.KEY to ProjectTextProblem.KEY_TAKEN)) }
+                }
+            }
+            return
         }
         val isForbidden = refusal.isOfPlace
         answered(one) { state ->
@@ -319,26 +335,48 @@ class NewProjects @Inject constructor(
         }
     }
 
-    private suspend fun SignedIn.answered(one: Kept, change: (NewProjectState) -> NewProjectState) =
-        write { synchronized(lock) { if (isCurrent(one)) show(one) { change(it).copy(isSending = false) } } }
+    /** What came of it, unless [isDue] says no: in one step, since every refusal is heard in a write too. Returns that word. */
+    private suspend fun SignedIn.answered(one: Kept, isDue: () -> Boolean = { true }, change: (NewProjectState) -> NewProjectState): Boolean = write {
+        isDue().also { if (it) synchronized(lock) { if (isCurrent(one)) show(one) { state -> change(state).copy(isSending = false) } } }
+    }
 
     private sealed interface Sight {
         data class Ours(val project: FoundProject) : Sight
         data object NotOurs : Sight
         data object Nothing : Sight
         data object Unclear : Sight
+
+        /** The reader is not in the workspace, and all have heard it. */
+        data object Gone : Sight
     }
 
-    /** What became of the lost requests of [doubt]. Whoever creates a project can read it. */
-    private suspend fun SignedIn.look(place: Place, doubt: ProjectDoubt): Sight = try {
-        val project = api { projectGetByKey(place.slug, doubt.key) }
-        if (!doubt.wasThere && project.name in doubt.names) Sight.Ours(FoundProject(project.key, project.name)) else Sight.NotOurs
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (ended: SignInChangedException) {
-        throw ended
-    } catch (error: Exception) {
-        if (ProjectRefusal(error).let { it.isOfPlace && it.code == "project.not_found" }) Sight.Nothing else Sight.Unclear
+    /**
+     * What became of the lost requests of [doubt]; whoever creates a project can read it. What was asked before a refusal of the workspace or of that
+     * project says nothing. [change] tells what the form shows of it, and nothing with null: then the result is false.
+     */
+    private suspend fun SignedIn.looked(one: Kept, doubt: ProjectDoubt, change: (Sight) -> ((NewProjectState) -> NewProjectState)?): Boolean {
+        val place = one.place
+        val askedAt = tasks.asking()
+        val seen = try {
+            val project = hearingWorkspace(tasks, place.slug, { it.namesNoWorkspace() }) { api { projectGetByKey(place.slug, doubt.key) } }
+            if (!doubt.wasThere && project.name in doubt.names) Sight.Ours(FoundProject(project.key, project.name)) else Sight.NotOurs
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (ended: SignInChangedException) {
+            throw ended
+        } catch (error: Exception) {
+            val refusal = ProjectRefusal(error)
+            when {
+                refusal.isWorkspaceGone -> Sight.Gone
+                refusal.isOfPlace && refusal.code == "project.not_found" -> Sight.Nothing
+                else -> Sight.Unclear
+            }
+        }
+        var shown: ((NewProjectState) -> NewProjectState)? = null
+        return answered(one, isDue = {
+            shown = change(if (seen == Sight.Gone || pages.isNews(place, askedAt, doubt.key)) seen else Sight.Unclear)
+            shown != null
+        }) { state -> shown?.invoke(state) ?: state }
     }
 
     /** What a former process had typed, unless there is something newer. */

@@ -75,7 +75,9 @@ class ProjectsRandomTest {
             val page = world.page
             page.details?.let { seen += it.texts.name }
             page.edit.conflicts.forEach { seen += it.theirs }
-            if (!project.isReadable) assertNull("a refused project shows", page.details)
+            if (!project.isReadable || !world.isMember) assertNull("a refused project shows", page.details)
+            // It changes with each refusal only.
+            page.details?.let { assertEquals("from before a refusal", project.description, it.texts.description) }
             if (page.edit.isDone) {
                 typed = null
                 world.pages.startEdit(world.core)
@@ -87,7 +89,7 @@ class ProjectsRandomTest {
         world.weather(random, 45)
         repeat(40) {
             val page = world.page
-            when (random.nextInt(14)) {
+            when (random.nextInt(16)) {
                 0, 1, 2 -> {
                     val text = "mine ${n++}"
                     world.type(ProjectField.NAME, text)
@@ -107,11 +109,19 @@ class ProjectsRandomTest {
                 10 -> world.pages.closeQuestion(world.core)
                 11 -> {
                     project.isReadable = !project.isReadable
+                    if (!project.isReadable) project.description = "after ${n++}"
                     if (project.isReadable) world.pages.changed("team", "CORE") else world.tasks.projectRemoved("team", "CORE")
                 }
                 12 -> {
                     project.canEdit = random.chance(70)
                     world.pages.changed("team")
+                }
+                13, 14 -> if (world.isMember) {
+                    project.description = "after ${n++}"
+                    world.refuseWorkspace()
+                } else {
+                    world.isMember = true
+                    world.pages.reload("team")
                 }
                 else -> Unit
             }
@@ -124,7 +134,10 @@ class ProjectsRandomTest {
         world.around = { Call(it) }
         project.isReadable = true
         project.canEdit = true
+        world.isMember = true
         advanceTimeBy(60_000)
+        world.pages.reload("team")
+        runCurrent()
         look()
         world.pages.retry(world.core)
         runCurrent()
@@ -149,7 +162,12 @@ class ProjectsRandomTest {
         val told = mutableSetOf("CORE")
         fun look() {
             val state = world.form
-            state.found?.let { told += it.key }
+            if (!world.isMember) assertTrue("a refused workspace shows", state.isWorkspaceGone && state.found == null && state.created == null && state.canCreate == null)
+            state.found?.let { found ->
+                // A project has another name after each refusal.
+                assertEquals("offered from before a refusal", world.server.firstOrNull { it.key == found.key }?.name, found.name)
+                told += found.key
+            }
             state.created?.let {
                 told += it
                 world.new.opened(world.team)
@@ -158,9 +176,24 @@ class ProjectsRandomTest {
             if (!state.isSending) assertEquals("made and not told", emptySet<String>(), world.server.map { it.key }.toSet() - told - setOfNotNull(state.form.doubt?.key))
         }
         repeat(30) {
-            when (random.nextInt(6)) {
+            when (random.nextInt(9)) {
                 0, 1 -> world.new.typeName(world.team, listOf("Web App", "Mobile App", "Core").random(random))
                 2 -> world.new.typeKey(world.team, listOf("WEB", "APP", "CORE").random(random))
+                3 -> if (world.isMember) {
+                    // Somebody gives it another name: it is not known as the person's own any more.
+                    world.server.filter { it.key != "CORE" }.forEach {
+                        it.name += "'"
+                        told += it.key
+                    }
+                    world.refuseWorkspace()
+                } else {
+                    world.isMember = true
+                    world.pages.reload("team")
+                }
+                4 -> world.server.filter { it.key != "CORE" }.randomOrNull(random)?.let {
+                    world.server -= it
+                    world.tasks.projectRemoved("team", it.key)
+                }
                 else -> world.new.submit(world.team)
             }
             look()

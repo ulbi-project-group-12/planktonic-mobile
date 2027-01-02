@@ -253,7 +253,7 @@ fun ProjectEditScreen(page: ProjectPage, projectKey: String, actions: EditAction
             return@Frame
         }
         val isCut = edit.drafts.values.any { it.isCut }
-        val isLong = edit.drafts.any { (field, draft) -> draft.text.length > ProjectDrafts.room(field) }
+        val isLong = edit.drafts.any { (field, draft) -> ProjectDrafts.isLong(field, draft.text) }
         val hasNotices = isHidden || edit.failure != null || isCut || isLong
         Form(hasNotices, fields = {
             TextOf(ProjectField.NAME, page, actions.onType)
@@ -388,7 +388,7 @@ fun NewProjectScreen(state: NewProjectState, workspace: String, actions: NewProj
         TextButton(onClick = actions.onSubmit, enabled = state.canSubmit) { Text(stringResource(R.string.project_create)) }
     }) {
         val mayExist = form.doubt != null && !state.isSending && state.found == null
-        val isLong = form.name.length > ProjectDrafts.room(ProjectField.NAME) || form.description.length > ProjectDrafts.room(ProjectField.DESCRIPTION)
+        val isLong = ProjectDrafts.isLong(ProjectField.NAME, form.name) || ProjectDrafts.isLong(ProjectField.DESCRIPTION, form.description)
         val isForbidden = state.canCreate == false
         val hasNotices = state.failure != null || mayExist || state.found != null || isForbidden || state.isWorkspaceGone || form.isCut || isLong
         Form(hasNotices, fields = {

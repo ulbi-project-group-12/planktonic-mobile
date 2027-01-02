@@ -6,6 +6,7 @@ import app.mobile.projects.NewProjectFailure
 import app.mobile.projects.NewProjectField
 import app.mobile.projects.NewProjectForm
 import app.mobile.projects.ProjectTextProblem
+import app.mobile.tasks.TaskFailure
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -407,6 +408,145 @@ class NewProjectsTest {
         gate.complete(Unit)
         runCurrent()
         assertNull(world.form.created)
+        assertNull(world.form.found)
+        assertNotNull(world.form.form.doubt)
+    }
+
+    /** The creation was lost, and the look for its project is out. */
+    private fun TestScope.looking(world: ProjectWorld, isDone: Boolean = true): CompletableDeferred<Unit> {
+        val gate = CompletableDeferred<Unit>()
+        world.around = {
+            when (it) {
+                "create" -> if (isDone) Call(it, after = { throw IOException() }) else Call(it, before = { throw IOException() })
+                "read" -> Call(it, after = { gate.await() })
+                else -> Call(it)
+            }
+        }
+        world.fill()
+        submit(world)
+        assertTrue(world.form.isSending)
+        return gate
+    }
+
+    @Test
+    fun aLookFromBeforeTheWorkspaceWasRefusedOffersNothing() = test { world ->
+        for (isBack in listOf(false, true)) {
+            world.new.drop(world.team)
+            world.server.removeAll { it.key == "WA" }
+            world.conversations.refresh("team")
+            val gate = looking(world)
+            world.refuseWorkspace()
+            if (isBack) world.admitWorkspace()
+            gate.complete(Unit)
+            runCurrent()
+            assertFalse(world.form.isSending)
+            assertNull("$isBack", world.form.found)
+            assertEquals("the doubt stays", "WA", world.form.form.doubt?.key)
+            if (!isBack) world.admitWorkspace()
+        }
+        // Asked later, it is offered.
+        world.around = { Call(it) }
+        submit(world)
+        assertEquals("WA", world.form.found?.key)
+    }
+
+    @Test
+    fun aLookOffersNothingWhileTheWorkspaceIsClosed() = test { world ->
+        val gate = CompletableDeferred<Unit>()
+        world.around = { if (it == "create") Call(it, after = { gate.await(); throw IOException() }) else Call(it) }
+        world.fill()
+        submit(world)
+        world.refuseWorkspace()
+        // The reader is back, and no list has said so yet.
+        world.isMember = true
+        gate.complete(Unit)
+        runCurrent()
+        assertFalse(world.form.isSending)
+        assertNull(world.form.found)
+    }
+
+    @Test
+    fun aLookBeforeAnotherKeyFromBeforeTheRefusalSendsAndOffersNothing() = test { world ->
+        for (isMade in listOf(true, false)) {
+            world.new.drop(world.team)
+            world.server.removeAll { it.key == "WA" }
+            world.around = { if (it == "create") (if (isMade) Call(it, after = { throw IOException() }) else Call(it, before = { throw IOException() })) else if (it == "read") Call(it, before = { throw IOException() }) else Call(it) }
+            world.fill()
+            submit(world)
+            val creates = world.creates.size
+            val gate = CompletableDeferred<Unit>()
+            world.around = { if (it == "read") Call(it, after = { gate.await() }) else Call(it) }
+            world.new.typeKey(world.team, "WEB")
+            submit(world)
+            world.refuseWorkspace()
+            world.admitWorkspace()
+            gate.complete(Unit)
+            runCurrent()
+            assertNull("$isMade", world.form.found)
+            assertEquals(NewProjectFailure.UNCHECKED, world.form.failure)
+            assertEquals(creates, world.creates.size)
+        }
+    }
+
+    @Test
+    fun aKeyThatIsTakenIsNotOfferedFromBeforeTheRefusal() = test { world ->
+        world.around = { if (it == "create") Call(it, after = { throw IOException() }) else if (it == "read") Call(it, before = { throw IOException() }) else Call(it) }
+        world.fill()
+        submit(world)
+        val gate = CompletableDeferred<Unit>()
+        world.around = { if (it == "read") Call(it, after = { gate.await() }) else Call(it) }
+        submit(world)
+        world.refuseWorkspace()
+        world.admitWorkspace()
+        gate.complete(Unit)
+        runCurrent()
+        assertNull(world.form.found)
+        assertEquals("WA", world.form.form.doubt?.key)
+    }
+
+    @Test
+    fun aLookThatHearsOfTheLostWorkspaceClosesIt() = test { world ->
+        for (isKeyNew in listOf(true, false)) {
+            world.around = { if (it == "create") Call(it, after = { throw IOException() }) else if (it == "read") Call(it, before = { throw IOException() }) else Call(it) }
+            world.new.drop(world.team)
+            world.server.removeAll { it.key == "WA" }
+            world.fill()
+            submit(world)
+            if (isKeyNew) {
+                world.isMember = false
+                world.around = { Call(it) }
+                world.new.typeKey(world.team, "WEB")
+            } else world.around = { if (it == "create") Call(it, after = { world.isMember = false; throw IOException() }) else Call(it) }
+            submit(world)
+            assertTrue("$isKeyNew", world.form.isWorkspaceGone)
+            assertNull(world.form.canCreate)
+            assertFalse(world.form.isSending)
+            assertNull("the lost workspace is told, and nothing else", world.form.failure)
+            assertNotNull(world.form.form.doubt)
+            assertEquals(TaskFailure.WORKSPACE_GONE, world.tasks.current(world.team.signIn, "team").block("CORE"))
+            world.admitWorkspace()
+            runCurrent()
+            assertFalse(world.form.isWorkspaceGone)
+        }
+    }
+
+    @Test
+    fun aLostProjectIsOfferedNoMore() = test { world ->
+        world.losing()
+        world.fill()
+        submit(world)
+        world.tasks.projectRemoved("team", "CORE")
+        assertEquals("another one is lost", "WA", world.form.found?.key)
+        world.server.removeAll { it.key == "WA" }
+        world.tasks.projectRemoved("team", "WA")
+        assertNull(world.form.found)
+        // Nor by a look that was asked before.
+        world.new.drop(world.team)
+        val gate = looking(world)
+        world.server.removeAll { it.key == "WA" }
+        world.tasks.projectRemoved("team", "WA")
+        gate.complete(Unit)
+        runCurrent()
         assertNull(world.form.found)
         assertNotNull(world.form.form.doubt)
     }

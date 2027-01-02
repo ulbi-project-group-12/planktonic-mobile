@@ -214,6 +214,58 @@ class ProjectPagesTest {
     }
 
     @Test
+    fun aReadFromBeforeTheWorkspaceWasRefusedBringsNothingBack() = test { world ->
+        val gate = world.holding("read")
+        world.pages.changed("team", "CORE")
+        runCurrent()
+        world.refuseWorkspace()
+        world.server[0].name = "New"
+        world.admitWorkspace()
+        world.around = { if (it == "read") Call(it, before = { throw httpError(500) }) else Call(it) }
+        gate.complete(Unit)
+        runCurrent()
+        assertNull("neither the old text", world.page.details)
+        world.around = { Call(it) }
+        world.pages.retry(world.core)
+        runCurrent()
+        assertEquals("New", world.name)
+    }
+
+    @Test
+    fun aProjectRefusalFromBeforeTheWorkspaceWasRefusedIsAskedAgain() = test { world ->
+        val gate = CompletableDeferred<Unit>()
+        world.server[0].isReadable = false
+        world.around = { if (it == "read") Call(it, after = { gate.await() }) else Call(it) }
+        world.pages.changed("team", "CORE")
+        runCurrent()
+        world.refuseWorkspace()
+        world.server[0].isReadable = true
+        world.admitWorkspace()
+        world.around = { Call(it) }
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals("Core", world.name)
+    }
+
+    @Test
+    fun aSavedAnswerFromBeforeTheWorkspaceWasRefusedBringsNoOldText() = test { world ->
+        val gate = world.holding("save")
+        world.type(NAME, "Mine")
+        save(world)
+        world.refuseWorkspace()
+        world.server[0].name = "Theirs"
+        world.around = { Call(it) }
+        world.admitWorkspace()
+        runCurrent()
+        assertEquals("Theirs", world.name)
+        world.failing("read") { httpError(500) }
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue("it was saved", world.page.edit.isDone)
+        assertEquals("Theirs", world.name)
+    }
+
+    @Test
     fun aRateLimitIsWaitedOutButNotByThePerson() = test { world ->
         world.failing("read") { httpError(429, """{"retryAfterSeconds":20}""") }
         world.pages.changed("team")

@@ -115,6 +115,8 @@ class ProjectPages @Inject constructor(
 
         val access: TaskAccess get() = accessOf(at.place)
         val isOpen: Boolean get() = access.block(at.key) == null
+        /** Whether an answer to what was asked at [askedAt] is newer than every refusal of the project and its workspace. */
+        fun isNews(askedAt: Long): Boolean = askedAt > maxOf(access.lostAt(at.key), workspaceRefusedAt[at.place] ?: 0)
         val isCurrent: Boolean get() = kept[at] === this && signIns.current == at.place.signIn
     }
 
@@ -132,6 +134,9 @@ class ProjectPages @Inject constructor(
 
     /** The workspace was refused, or is back. */
     internal var onWorkspace: (Place, isRefused: Boolean) -> Unit = { _, _ -> }
+
+    /** A project was refused, by whatever request. */
+    internal var onLost: (Place, projectKey: String) -> Unit = { _, _ -> }
 
     init {
         tasks.onWord = ::hear
@@ -201,6 +206,7 @@ class ProjectPages @Inject constructor(
             is ProjectWord.Lost -> {
                 val one = here.firstOrNull { it.at.key == word.projectKey }
                 if (one == null || one.refusedByOwn != word.askedAt) lostLocked(access, one, word.projectKey, word.askedAt)
+                onLost(place, word.projectKey)
             }
             is ProjectWord.Listed -> {
                 val isBack = access.admitWorkspace(word.askedAt)
@@ -292,7 +298,7 @@ class ProjectPages @Inject constructor(
 
     private fun takeLocked(one: Kept, askedAt: Long, details: ProjectDetails) {
         // Refused since it was asked for, by whomever: it can be the older word.
-        if (askedAt <= one.access.lostAt(one.at.key)) return readLocked(one)
+        if (!one.isNews(askedAt)) return readLocked(one)
         one.access.admit(one.at.key, askedAt)
         if (!one.isOpen) return
         one.doubt.settle()
@@ -319,12 +325,15 @@ class ProjectPages @Inject constructor(
         if (one.reading === job) endReadLocked(one)
         if (refusal.isWorkspaceGone) return true
         one.refusedByOwn = askedAt
+        val isNews = one.isNews(askedAt)
         val heard = one.access.refuse(one.at.key, TaskFailure.PROJECT_GONE, askedAt)
         if (heard == TaskAccess.Heard.OUTDATED) {
             readLocked(one)
             return false
         }
         closeLocked(one)
+        // Asked before a refusal of the workspace, which may have let the reader in again since.
+        if (!isNews) readLocked(one)
         return heard == TaskAccess.Heard.CLOSED
     }
 
@@ -424,7 +433,7 @@ class ProjectPages @Inject constructor(
     private fun answeredLocked(one: Kept, changed: Map<ProjectField, ProjectDraft>, askedAt: Long, saved: ProjectTexts?, refusal: ProjectRefusal?): Boolean {
         editLocked(one) { it.copy(sending = emptyMap()) }
         // An answer that is older than a refusal says nothing of what the project has now.
-        val isNewest = one.isOpen && askedAt > one.access.lostAt(one.at.key)
+        val isNewest = one.isOpen && one.isNews(askedAt)
         fun remember(texts: ProjectTexts) {
             if (isNewest) one.state.update { page -> page.copy(details = page.details?.copy(texts = texts)) }
         }
@@ -491,8 +500,11 @@ class ProjectPages @Inject constructor(
         editsState.update { if (edit.drafts.isEmpty()) it - one.at else it + (one.at to edit) }
     }
 
-    /** Whether an answer to what was asked at [askedAt] is newer than the last refusal of the workspace. */
-    internal fun isNews(place: Place, askedAt: Long): Boolean = synchronized(lock) { !accessOf(place).isRefused && askedAt > (workspaceRefusedAt[place] ?: 0) }
+    /** Whether an answer to what was asked at [askedAt] is newer than the last refusal of the workspace, and of its project [projectKey]. */
+    internal fun isNews(place: Place, askedAt: Long, projectKey: String? = null): Boolean = synchronized(lock) {
+        val access = accessOf(place)
+        !access.isRefused && askedAt > maxOf(workspaceRefusedAt[place] ?: 0, projectKey?.let(access::lostAt) ?: 0)
+    }
 
     /** The list of the projects, which the chats and the tasks show. */
     internal fun reload(slug: String) {
