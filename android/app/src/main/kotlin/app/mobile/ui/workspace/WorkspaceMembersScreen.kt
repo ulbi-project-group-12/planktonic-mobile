@@ -12,6 +12,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -42,6 +44,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -52,7 +55,9 @@ import app.mobile.ui.ScrollingNotices
 import app.mobile.ui.chats.ConfirmDialog
 import app.mobile.ui.chats.WithOnlineDot
 import app.mobile.ui.chats.WorkspaceGone
+import app.mobile.ui.profile.ErrorText
 import app.mobile.ui.profile.FocusAfter
+import app.mobile.ui.profile.ReauthDialog
 import app.mobile.ui.projects.Frame
 import app.mobile.ui.projects.Told
 import app.mobile.workspace.MemberAction
@@ -71,6 +76,9 @@ class WorkspaceMembersActions(
     val onMessage: (WorkspaceMember) -> Unit = {},
     val onSetRole: (userId: String, WorkspaceRole) -> Unit = { _, _ -> },
     val onRemove: (userId: String) -> Unit = {},
+    val onTransfer: (userId: String) -> Unit = {},
+    /** The dialog of a transfer opens or closes. */
+    val onTransferEnded: () -> Unit = {},
 )
 
 /** [WorkspaceMembersScreen] of the workspace that is open. */
@@ -100,10 +108,14 @@ fun WorkspaceMembersRoute(viewModel: WorkspaceMembersViewModel, onBack: (() -> U
                 onMessage = { viewModel.message(at, it) },
                 onSetRole = { userId, role -> viewModel.setRole(at, userId, role) },
                 onRemove = { viewModel.remove(at, it) },
+                onTransfer = { viewModel.transfer(at, it) },
+                onTransferEnded = { viewModel.endTransfer(at) },
             ),
             onBack,
         )
     }
+    // After the screen: it stands over the dialog of the transfer.
+    ReauthDialog(viewModel.reauthentication)
 }
 
 /** Who is in the workspace, with their roles, and a menu for what the reader may do with each (UL-627). */
@@ -117,6 +129,12 @@ fun WorkspaceMembersScreen(state: WorkspaceMembersState, viewerId: String?, conv
     /** Whose removal is being asked about, and whose was agreed to last. */
     var asked by rememberSaveable { mutableStateOf<String?>(null) }
     var agreed by rememberSaveable { mutableStateOf<String?>(null) }
+
+    /** Who is to get the workspace, as long as the dialog is open. */
+    var heir by rememberSaveable { mutableStateOf<String?>(null) }
+    val transfer = heir?.let { transferTo(it, state, viewerId) }
+    // What the dialog says is not said behind it as well.
+    val notice = state.notice.takeIf { transfer?.notice == null }
     Frame(stringResource(R.string.members_title), onBack, isBusy = state.busy != null || conversation == MemberConversation.Opening, actions = {}) {
         if (state.failure == MembersFailure.WORKSPACE_GONE) {
             Column(Modifier.verticalScroll(rememberScrollState())) { WorkspaceGone(actions.onRefresh) }
@@ -126,7 +144,7 @@ fun WorkspaceMembersScreen(state: WorkspaceMembersState, viewerId: String?, conv
         val hasFailed = state.failure == MembersFailure.FAILED
         // Under the list: what comes there moves no row under the finger (UL-836).
         BodyWithNotices(
-            hasNotices = state.notice != null || failure != null || hasFailed,
+            hasNotices = notice != null || state.handedOver != null || failure != null || hasFailed,
             modifier = Modifier.fillMaxWidth().weight(1f),
             rowHeight = 72.dp,
             rowPadding = 32.dp,
@@ -149,6 +167,11 @@ fun WorkspaceMembersScreen(state: WorkspaceMembersState, viewerId: String?, conv
                                         MemberAction.Message -> actions.onMessage(person)
                                         is MemberAction.SetRole -> if (!action.isCurrent) actions.onSetRole(person.userId, action.role)
                                         MemberAction.Remove -> asked = person.userId
+                                        MemberAction.Transfer -> {
+                                            // What an earlier one was told is over.
+                                            actions.onTransferEnded()
+                                            heir = person.userId
+                                        }
                                     }
                                 }
                             }
@@ -157,12 +180,13 @@ fun WorkspaceMembersScreen(state: WorkspaceMembersState, viewerId: String?, conv
                 }
             },
             notices = {
-                ScrollingNotices(state.notice, failure, hasFailed) {
+                ScrollingNotices(notice, state.handedOver, failure, hasFailed) {
                     if (hasFailed) {
                         Told(stringResource(R.string.members_load_failed))
                         TextButton(onClick = actions.onRefresh) { Text(stringResource(R.string.action_retry)) }
                     }
-                    state.notice?.let { Told(textOf(it)) }
+                    notice?.let { Told(textOf(it)) }
+                    state.handedOver?.let { Told(stringResource(R.string.members_transfer_done, it.name), MaterialTheme.colorScheme.onSurface) }
                     failure?.let { Told(stringResource(textOf(it))) }
                 }
             },
@@ -172,9 +196,20 @@ fun WorkspaceMembersScreen(state: WorkspaceMembersState, viewerId: String?, conv
     val mayRemove = person != null && MemberAction.Remove in actionsFor(viewerId, state.viewerRole, person)
     // A new process has to read the people first. After that the question goes with the person or the right, and does not come back by itself.
     var wasRead by remember { mutableStateOf(false) }
-    LaunchedEffect(people != null, mayRemove) {
+    LaunchedEffect(people != null, mayRemove, transfer != null) {
         if (people != null) wasRead = true
         if (wasRead && !mayRemove) asked = null
+        if (wasRead && transfer == null) heir = null
+    }
+    if (transfer != null) {
+        TransferDialog(
+            transfer,
+            onConfirm = { heir?.let(actions.onTransfer) },
+            onDismiss = {
+                heir = null
+                actions.onTransferEnded()
+            },
+        )
     }
     if (person != null) {
         ConfirmDialog(
@@ -190,6 +225,58 @@ fun WorkspaceMembersScreen(state: WorkspaceMembersState, viewerId: String?, conv
     }
     // The button that had the focus went with its row.
     FocusAfter(agreed?.takeIf { gone -> people != null && people.none { it.userId == gone } }, list)
+}
+
+/** What the dialog of a transfer shows. */
+private class TransferQuestion(
+    val name: String,
+    val isBusy: Boolean,
+    val canSend: Boolean,
+    val notice: MemberNotice?,
+    /** A repeat cannot help: the person is gone, or the reader is not the owner. */
+    val isOver: Boolean,
+)
+
+/** Null when there is nothing to ask: [userId] cannot get the workspace, and nothing is out or has gone wrong for them. */
+private fun transferTo(userId: String, state: WorkspaceMembersState, viewerId: String?): TransferQuestion? {
+    val person = state.people?.firstOrNull { it.userId == userId }
+    val mayTransfer = person != null && MemberAction.Transfer in actionsFor(viewerId, state.viewerRole, person)
+    val out = (state.busy as? MemberChange.Transfer)?.takeIf { it.userId == userId }
+    val notice = state.notice?.takeIf { it.change is MemberChange.Transfer && it.change.userId == userId }
+    val name = out?.name ?: notice?.change?.name ?: person?.name?.takeIf { mayTransfer } ?: return null
+    // Without the list or the reader's role nobody knows yet.
+    val isKnownToBeOver = state.people != null && state.viewerRole != null && !mayTransfer
+    return TransferQuestion(
+        name,
+        isBusy = out != null,
+        canSend = mayTransfer && state.canChange,
+        notice,
+        isOver = out == null && (notice?.problem == MemberProblem.FORBIDDEN || notice?.problem == MemberProblem.LEFT || isKnownToBeOver),
+    )
+}
+
+/** Who becomes the owner, and that only they can give the workspace back. It stays until the server said yes, and says why when it did not. */
+@Composable
+private fun TransferDialog(question: TransferQuestion, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.members_transfer_title)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.members_transfer_body, question.name))
+                Text(stringResource(R.string.members_transfer_warning), fontWeight = FontWeight.Bold)
+                question.notice?.let { ErrorText(textOf(it), it) }
+            }
+        },
+        confirmButton = {
+            if (!question.isOver) {
+                TextButton(onConfirm, enabled = question.canSend, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+                    Text(stringResource(if (question.isBusy) R.string.members_transfer_pending else R.string.members_transfer_confirm))
+                }
+            }
+        },
+        dismissButton = { TextButton(onDismiss) { Text(stringResource(if (question.isOver) R.string.action_close else R.string.action_cancel)) } },
+    )
 }
 
 @Composable
@@ -228,6 +315,7 @@ private fun ActionsMenu(person: WorkspaceMember, actions: List<MemberAction>, ca
                             when (action) {
                                 MemberAction.Message -> stringResource(R.string.members_message)
                                 is MemberAction.SetRole -> stringResource(R.string.members_set_role, stringResource(nameOf(action.role)))
+                                MemberAction.Transfer -> stringResource(R.string.members_transfer)
                                 MemberAction.Remove -> stringResource(R.string.members_remove)
                             },
                         )
@@ -253,6 +341,7 @@ private fun nameOf(role: WorkspaceRole): Int = when (role) {
 
 @Composable
 private fun textOf(notice: MemberNotice): String {
+    if (notice.change is MemberChange.Transfer) return transferTextOf(notice)
     val isRemoval = notice.change is MemberChange.Remove
     return when (notice.problem) {
         MemberProblem.FORBIDDEN -> stringResource(R.string.members_forbidden)
@@ -261,8 +350,25 @@ private fun textOf(notice: MemberNotice): String {
         MemberProblem.UNKNOWN -> stringResource(if (isRemoval) R.string.members_remove_unknown else R.string.members_role_unknown, notice.change.name)
         MemberProblem.OFFLINE -> stringResource(R.string.error_offline)
         MemberProblem.RATE_LIMITED -> stringResource(R.string.new_channel_rate_limited)
-        MemberProblem.FAILED -> stringResource(if (isRemoval) R.string.members_remove_failed else R.string.members_role_failed)
+        // Only a transfer asks who the reader is.
+        MemberProblem.FAILED, MemberProblem.NOT_CONFIRMED -> stringResource(if (isRemoval) R.string.members_remove_failed else R.string.members_role_failed)
     }
+}
+
+@Composable
+private fun transferTextOf(notice: MemberNotice): String {
+    val why = when (notice.problem) {
+        MemberProblem.UNKNOWN -> return stringResource(R.string.members_transfer_unknown)
+        MemberProblem.FORBIDDEN -> R.string.members_transfer_forbidden
+        MemberProblem.CHANGED -> R.string.members_transfer_changed
+        MemberProblem.LEFT -> R.string.members_left
+        MemberProblem.OFFLINE -> R.string.error_offline
+        MemberProblem.NOT_CONFIRMED -> R.string.security_error_not_confirmed
+        MemberProblem.RATE_LIMITED -> R.string.new_channel_rate_limited
+        MemberProblem.FAILED -> R.string.error_unavailable
+    }
+    // An earlier try may have handed it over.
+    return if (notice.isUnclear) stringResource(why) else stringResource(R.string.members_transfer_failed, stringResource(why))
 }
 
 private fun textOf(result: OpenResult): Int = when (result) {

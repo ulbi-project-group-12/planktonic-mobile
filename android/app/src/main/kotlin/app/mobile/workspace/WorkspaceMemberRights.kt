@@ -23,6 +23,9 @@ sealed interface MemberAction {
 
     /** [isCurrent]: the role that the person has, which is shown and changes nothing. */
     data class SetRole(val role: WorkspaceRole, val isCurrent: Boolean) : MemberAction
+
+    /** Hands the workspace over to them. */
+    data object Transfer : MemberAction
     data object Remove : MemberAction
 }
 
@@ -38,6 +41,10 @@ fun canRemove(viewer: WorkspaceRole?, target: WorkspaceRole?): Boolean = when (v
     WorkspaceRole.MEMBER, null -> false
 }
 
+/** As `workspace.ownership.transfer` of the server decides: only the owner, and only to an admin or a member. */
+fun canTransfer(viewer: WorkspaceRole?, target: WorkspaceRole?): Boolean =
+    viewer == WorkspaceRole.OWNER && (target == WorkspaceRole.ADMIN || target == WorkspaceRole.MEMBER)
+
 /** What [viewer], whose own id is [viewerId], may do with [target]. Nothing with themself, and nothing while nobody knows who they are. */
 fun actionsFor(viewerId: String?, viewer: WorkspaceRole?, target: WorkspaceMember): List<MemberAction> {
     if (viewerId == null || viewerId.equals(target.userId, ignoreCase = true)) return emptyList()
@@ -45,6 +52,7 @@ fun actionsFor(viewerId: String?, viewer: WorkspaceRole?, target: WorkspaceMembe
         add(MemberAction.Message)
         val roles = listOf(WorkspaceRole.ADMIN, WorkspaceRole.MEMBER)
         if (roles.any { canChangeRole(viewer, target.role, it) }) roles.forEach { add(MemberAction.SetRole(it, isCurrent = it == target.role)) }
+        if (canTransfer(viewer, target.role)) add(MemberAction.Transfer)
         if (canRemove(viewer, target.role)) add(MemberAction.Remove)
     }
 }

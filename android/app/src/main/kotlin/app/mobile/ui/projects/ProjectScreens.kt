@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -458,9 +459,9 @@ private fun ColumnScope.Form(hasNotices: Boolean, fields: @Composable ColumnScop
 
 /** An error, told once: it stays the same node while nothing else is to be said. */
 @Composable
-internal fun Told(text: String) = Text(
+internal fun Told(text: String, color: Color = MaterialTheme.colorScheme.error) = Text(
     text,
-    color = MaterialTheme.colorScheme.error,
+    color = color,
     style = MaterialTheme.typography.bodyMedium,
     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
 )
