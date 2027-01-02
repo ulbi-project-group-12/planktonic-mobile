@@ -172,9 +172,8 @@ private struct NotificationList: View {
         .onChange(of: center.failed) { _, failed in
             if failed { announce(String(localized: "Could not load notifications.")) }
         }
-        .onChange(of: center.readFailed) { _, failed in
-            if failed { announce(String(localized: "Could not mark notifications as read.")) }
-        }
+        // Once for each failure: its text can go with the rows after a connect and come back with them.
+        .onChange(of: center.readFailures) { announce(String(localized: "Could not mark notifications as read.")) }
         .onChange(of: center.olderFailed) { _, failed in
             if failed { announce(String(localized: "Couldn\u{2019}t load older notifications")) }
         }

@@ -61,6 +61,10 @@ private final class NotificationModel {
     /// Requests for the number that may go out without a connection: one for each thing that the reader did.
     var asksWhileDown = 0
     var refreshes = 0
+    /// What there was when the reader last pressed "Read all", and what they marked.
+    var pressed: Set<String> = []
+    /// Nothing was here then.
+    var isPressedBlind = false
 
     init(seed: UInt64) {
         self.seed = seed
@@ -309,11 +313,33 @@ private final class NotificationModel {
         }
     }
 
+    /// A shown failure concerns a row that was there when the press was made.
+    func checkFailure(atRest: Bool = false) throws {
+        guard world.center.readFailed else { return }
+        if atRest {
+            let stored = world.server.items[account]!
+            try check(
+                stored.contains { !world.server.isRead($0, account) && pressed.contains($0.id) }, "a failure of nothing that was pressed: rows \(world.rows.map { ($0.id.suffix(3), $0.isUnread) }), older \(world.center.hasOlder), number \(world.center.unreadCount ?? -1), "
+                    + "unread \(stored.filter { !world.server.isRead($0, account) }.map { $0.id.suffix(3) }), pressed \(pressed.map { $0.suffix(3) }.sorted())")
+        } else if let rows = world.center.rows, !world.center.hasOlder, world.center.unreadCount ?? 0 <= rows.count(where: \.isUnread) {
+            try check(rows.contains { $0.isUnread && pressed.contains($0.id) }, "a failure of a row that came later")
+        }
+    }
+
     func step() async throws {
         let server = world.server
+        let (wasReadingAll, wasUnread) = (world.center.isReadingAll, Set(world.rows.filter(\.isUnread).map(\.id)))
         let before = (isDown: isDown, asks: server.count(NotificationServer.number), sent: sent)
         try await act()
+        if world.center.isReadingAll, !wasReadingAll {
+            pressed = Set(server.items[account]!.map(\.id))
+            isPressedBlind = world.center.rows == nil
+        }
+        // Marked one by one, or read: then it is in no failure.
+        pressed.formUnion(wasUnread.subtracting(world.rows.filter(\.isUnread).map(\.id)))
         try await rest()
+        // Nothing was here then: the list that comes while it is out tells.
+        if isPressedBlind, world.center.isReadingAll || wasReadingAll { pressed.formUnion(server.items[account]!.map(\.id)) }
         send()
         if isDown, before.isDown {
             asksWhileDown += sent - before.sent - (server.count(NotificationServer.number) - before.asks)
@@ -322,6 +348,7 @@ private final class NotificationModel {
             asksWhileDown = 2 + server.held.count { $0.path.hasPrefix("/api/read-") }
         }
         try checkAll()
+        try checkFailure()
     }
 
     /// All that the reader did and that asks for the number: a marking asks with its answer.
@@ -423,6 +450,7 @@ private final class NotificationModel {
             wish()
             world.signIn(account)
             (told, connectedAt, tap, opened, signedInAt) = ([], nil, nil, 0, SavedOrder.next())
+            (pressed, isPressedBlind) = ([], false)
             (toldNew, toldRead, countsBefore) = ([], [], server.counts[account]?.count ?? 0)
             refreshes += 1
             world.show()
@@ -487,6 +515,11 @@ private final class NotificationModel {
         world.center.appear(in: world.window)
         world.center.refresh()
         try await rest()
+        for _ in 0..<2 {
+            world.clock.advance(by: .milliseconds(300))
+            try await rest()
+        }
+        try checkFailure(atRest: true)
         world.center.retryRead()
         for _ in 0..<2 {
             try await rest()

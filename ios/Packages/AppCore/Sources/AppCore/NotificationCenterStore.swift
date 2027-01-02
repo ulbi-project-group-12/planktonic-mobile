@@ -117,6 +117,16 @@ public final class NotificationCenterStore {
     private var failedMarks: Set<String> = []
     public private(set) var isReadingAll = false
     private var readAllFailed = false
+    /// What the last "Read all" was about: a failure of it says nothing of what comes later.
+    private struct ReadAll {
+        /// The ids of the rows that were there are less than that, in the order of time. Nil if no rows were here.
+        var end: String?
+        /// The number told of more than the rows that were here.
+        var hasMore: Bool
+    }
+    private var lastPress = ReadAll(hasMore: false)
+    /// Grows with each failure to mark something that is to be told.
+    public private(set) var readFailures = 0
     /// The moment of the last "Read all": its answer and its event say the same.
     @ObservationIgnored private var lastReadAll: Date?
     private let count: NotificationCount
@@ -136,7 +146,7 @@ public final class NotificationCenterStore {
         count = NotificationCount(client: client, clock: clock)
         count.isHeld = { [weak self] in self?.pausedUntil != nil }
         count.onLimit = { [weak self] in self?.hold(for: $0) }
-        count.onAnswer = { [weak self] in self?.endFailures() }
+        count.onAnswer = { [weak self] in self?.noteCount() }
     }
 
     /// The newest first; nil until a read succeeds.
@@ -155,7 +165,13 @@ public final class NotificationCenterStore {
     /// Something that the reader wanted to mark as read is still unread, so "Try again" has something to do. It is looked at here
     /// and not where a marking fails: the row may have been read in another way before that or after it.
     public var readFailed: Bool {
-        readAllFailed && hasUnread || loaded?.contains { isUnread($0) && failedMarks.contains($0.shown.id) } == true
+        readAllFailed && isLeft || loaded?.contains { isUnread($0) && failedMarks.contains($0.shown.id) } == true
+    }
+
+    /// Whether something of what the last "Read all" was about is still unread.
+    private var isLeft: Bool {
+        guard let loaded else { return (count.value ?? 0) > 0 }
+        return lastPress.hasMore || loaded.contains { row in isUnread(row) && lastPress.end.map { row.shown.id < $0 } == true }
     }
 
     private func isUnread(_ row: Row) -> Bool { row.shown.isUnread && !marking.contains(row.shown.id) }
@@ -340,7 +356,7 @@ public final class NotificationCenterStore {
             case .success: store.noteRead(id)
             // It is not there any more, and the list will say so.
             case .failure(let error) where error.apiError?.code == "notification.not_found": store.want()
-            case .failure: store.failedMarks.insert(id)
+            case .failure: store.noteFailure { $0.failedMarks.insert(id) }
             }
         }
     }
@@ -349,11 +365,16 @@ public final class NotificationCenterStore {
     public func readAll() {
         guard isLive, !isReadingAll, hasUnread else { return }
         (isReadingAll, readAllFailed, failedMarks) = (true, false, [])
+        // No id is between that of the newest and this.
+        lastPress = ReadAll(end: loaded.map { ($0.first?.shown.id ?? "") + "+" }, hasMore: isMoreThanHere)
         send({ try await $0.notificationMarkAllRead().ok.body.json.upTo }) { store, answer in
             store.isReadingAll = false
             switch answer {
             case .success(let upTo): store.noteReadAll(upTo)
-            case .failure: store.readAllFailed = true
+            case .failure:
+                store.noteFailure { $0.readAllFailed = true }
+                // All may have been read in another way by now.
+                store.endFailures()
             }
         }
     }
@@ -393,6 +414,8 @@ public final class NotificationCenterStore {
         if upTo > lastReadAll ?? .distantPast {
             lastReadAll = upTo
             reading?.readUpTo = upTo
+            // What is further down is older than every row here.
+            if let last = loaded?.last, last.shown.createdAt <= upTo { lastPress.hasMore = false }
             readWhere { $0.createdAt <= upTo }
         }
         want()
@@ -404,9 +427,26 @@ public final class NotificationCenterStore {
         endFailures()
     }
 
-    /// All was read in another way: what comes later is no part of that failure.
+    /// One that is shown already is not told again.
+    private func noteFailure(_ note: (NotificationCenterStore) -> Void) {
+        let wasShown = readFailed
+        note(self)
+        if readFailed, !wasShown { readFailures += 1 }
+    }
+
+    /// The number tells of unread ones that are not among the rows.
+    private var isMoreThanHere: Bool { count.value.map { $0 > loaded?.count(where: \.shown.isUnread) ?? 0 } == true }
+
+    private func noteCount() {
+        // Never back to true: that would be something new.
+        if !isMoreThanHere { lastPress.hasMore = false }
+        endFailures()
+    }
+
+    /// All that it was about was read in another way: what comes later is no part of that failure. One that is being marked
+    /// tells of its own.
     private func endFailures() {
-        if !hasUnread { readAllFailed = false }
+        if !isLeft { readAllFailed = false }
     }
 
     // MARK: the events
@@ -558,6 +598,9 @@ public final class NotificationCenterStore {
         var seen: Set<String> = []
         loaded = ((older ? loaded ?? [] : []) + answer).filter { seen.insert($0.shown.id).inserted }
         cursor = next
+        if lastPress.end == nil, isReadingAll { lastPress.end = (loaded?.first?.shown.id ?? "") + "+" }
+        // From here on the rows tell. And with none of then among them, what is further down may have come later too.
+        if next == nil || lastPress.end.map({ end in loaded?.last.map { $0.shown.id >= end } == true }) != false { lastPress.hasMore = false }
         pages = older ? pages + read : read
         olderFailed = false
         if !older {
@@ -569,7 +612,8 @@ public final class NotificationCenterStore {
             doubt = nil
         }
         heard.forEach(insert)
-        endFailures()
+        // The number may have come first.
+        noteCount()
         // First: what was lost meanwhile is asked for by the same next read as what waited.
         if takeLost() { isWanted = true }
         readOn()

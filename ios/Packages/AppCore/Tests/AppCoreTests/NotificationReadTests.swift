@@ -896,6 +896,252 @@ struct NotificationReadTests {
         #expect(!world.center.readFailed && unread(world).contains(0))
     }
 
+    /// All were read on another device while it was out. That it fails then is nothing to tell, also not once a new row comes.
+    @Test(arguments: [503, 429]) func aReadAllThatFailsWithNothingLeftIsForgotten(status: Int) async {
+        let world = await world([.review])
+        world.server.holds = { $0 == NotificationServer.readAll }
+        world.center.readAll()
+        #expect(await until { world.server.isHolding })
+        world.server.markAllRead()
+        world.deliver()
+        await world.pass()
+        #expect(world.directory.unreadNotifications == 0 && !world.center.hasUnread)
+        world.server.release(as: status == 429 ? slow : (503, "{}"))
+        #expect(await until { !world.center.isReadingAll })
+        #expect(!world.center.readFailed)
+        world.store([.review, .review])
+        world.deliver()
+        #expect(unread(world) == [0, 1] && !world.center.readFailed)
+        await world.pass(.seconds(61))
+        await world.pass()
+        #expect(world.directory.unreadNotifications == 2 && !world.center.readFailed)
+    }
+
+    /// The server has done it, and its event comes before the failure. The number is still the old one, also of what is further down.
+    @Test(arguments: [4, 20]) func aReadAllThatItsEventHasSettledIsNoFailure(pageSize: Int) async {
+        let world = await world(pageSize: pageSize)
+        world.server.holds = { $0 == NotificationServer.readAll }
+        world.center.readAll()
+        #expect(await until { world.server.isHolding })
+        world.store([.review, .review])
+        world.deliver()
+        world.server.release(as: (503, "{}"))
+        #expect(await until { !world.center.isReadingAll })
+        #expect(world.directory.unreadNotifications == 10 && !world.center.readFailed && world.center.readFailures == 0)
+        await world.pass()
+        #expect(!world.center.readFailed && unread(world).contains(0))
+    }
+
+    /// An earlier "Read all" of another device, told late: what is further down, but newer than that, is still unread.
+    @Test func aLateEventOfAnEarlierReadAllLeavesTheFailure() async {
+        let world = await world(pageSize: 4)
+        for row in world.rows { world.server.markRead(row.id) }
+        world.deliver()
+        await world.pass()
+        world.server.instead[NotificationServer.readAll] = (503, "{}")
+        world.center.readAll()
+        #expect(await until { world.center.readFailed })
+        world.hear(#"["notification:read",{"all":true,"upTo":"\#(world.server.createdAt(world.server.items["a"]![2])).500Z"}]"#)
+        #expect(world.center.readFailed)
+    }
+
+    /// Without a list only the number tells that nothing was left, and the next one is not of that failure.
+    @Test func aReadAllThatFailsWithNothingLeftIsForgottenWithoutAList() async {
+        let world = await world()
+        world.server.instead[list] = (503, "{}")
+        world.connect()
+        #expect(await until { world.center.rows == nil && world.center.failed })
+        await world.pass()
+        world.server.holds = { $0 == NotificationServer.readAll }
+        world.center.readAll()
+        #expect(await until { world.server.isHolding })
+        world.server.markAllRead()
+        world.deliver()
+        await world.pass()
+        #expect(world.directory.unreadNotifications == 0)
+        world.server.release(as: (503, "{}"))
+        #expect(await until { !world.center.isReadingAll })
+        world.store([.review])
+        world.deliver()
+        await world.pass()
+        #expect(world.directory.unreadNotifications == 1 && world.center.rows == nil && !world.center.readFailed)
+    }
+
+    /// An event was lost, so the number told of one more than the rows. The whole list tells all, also before the next number.
+    @Test func aFailedReadAllEndsWithTheWholeListBeforeTheNumber() async {
+        let world = await world()
+        world.store([.review])
+        world.server.events = [:]
+        world.center.markRead(world.rows[0].id)
+        await world.pass()
+        #expect(world.directory.unreadNotifications == 10 && unread(world).count == 9)
+        world.server.instead[NotificationServer.readAll] = (503, "{}")
+        world.center.readAll()
+        #expect(await until { world.center.readFailed })
+        await world.pass()
+        for item in world.server.items["a"]! { world.server.markRead(item.id) }
+        world.store([.review])
+        world.server.events = [:]
+        world.server.holds = { $0 == number }
+        world.center.refresh()
+        #expect(await until { unread(world) == [0] })
+        #expect(!world.center.readFailed && world.directory.unreadNotifications != 1)
+    }
+
+    enum Order: CaseIterable { case newFirst, readFirst, listOnly, newDuringThePress }
+
+    /// It failed with unread rows, which are then read one by one elsewhere while a new one comes: the number never says 0, and the new
+    /// row is no part of that failure.
+    @Test(arguments: Order.allCases, [4, 20]) func aNewRowIsNoPartOfAnEarlierFailure(order: Order, pageSize: Int) async {
+        let world = await world(pageSize: pageSize)
+        world.server.instead[NotificationServer.readAll] = (503, "{}")
+        world.server.holds = { $0 == NotificationServer.readAll }
+        world.center.readAll()
+        #expect(await until { world.server.isHolding })
+        if order == .newDuringThePress {
+            world.store([.review])
+            world.deliver()
+        }
+        world.server.release()
+        #expect(await until { world.center.readFailed })
+        await world.pass()
+        let old = world.server.items["a"]!.prefix(10)
+        if order == .newFirst { world.store([.review]) }
+        for item in old { world.server.markRead(item.id) }
+        if order == .readFirst || order == .listOnly { world.store([.review]) }
+        if order == .listOnly {
+            world.server.events = [:]
+            world.center.refresh()
+            #expect(await world.settle())
+        }
+        world.deliver()
+        await world.pass()
+        #expect(unread(world) == [0] && world.directory.unreadNotifications == 1)
+        #expect(!world.center.readFailed && world.center.hasUnread)
+    }
+
+    /// What failed may be further down than the rows that are here, or not here at all.
+    @Test func aFailedReadAllIsToldForWhatIsFurtherDown() async {
+        let world = await world(pageSize: 4)
+        for row in world.rows { world.server.markRead(row.id) }
+        world.deliver()
+        await world.pass()
+        world.server.instead[NotificationServer.readAll] = (503, "{}")
+        world.center.readAll()
+        #expect(await until { world.center.readFailed })
+        world.store([.review])
+        world.deliver()
+        await world.pass()
+        #expect(world.center.readFailed && unread(world) == [0])
+        world.center.showOlder()
+        #expect(await world.settle())
+        #expect(world.center.readFailed)
+    }
+
+    /// The number that counts the new one comes before the list that holds it.
+    @Test func aFailedReadAllEndsWithTheListAfterTheNumber() async {
+        let world = await world(pageSize: 4)
+        for row in world.rows { world.server.markRead(row.id) }
+        world.deliver()
+        await world.pass()
+        world.server.instead[NotificationServer.readAll] = (503, "{}")
+        world.center.readAll()
+        #expect(await until { world.center.readFailed })
+        await world.pass()
+        for item in world.server.items["a"]! { world.server.markRead(item.id) }
+        world.store([.review])
+        world.server.events = [:]
+        world.server.holds = { $0.hasPrefix(list) }
+        world.center.refresh()
+        await world.pass()
+        #expect(await until { world.server.isHolding && world.directory.unreadNotifications == 1 })
+        world.server.holds = { _ in false }
+        world.server.release(list)
+        #expect(await world.settle())
+        #expect(unread(world) == [0] && !world.center.readFailed && world.center.hasUnread)
+    }
+
+    /// So many came since that no row of then is here: what is unread further down may be new too. "Read all" itself is still there.
+    @Test func aFailedReadAllEndsWhenOnlyLaterRowsAreHere() async {
+        let world = await world(pageSize: 4)
+        world.server.instead[NotificationServer.readAll] = (503, "{}")
+        world.center.readAll()
+        #expect(await until { world.center.readFailed })
+        world.store([.review, .review, .review, .review, .review])
+        world.server.events = [:]
+        world.center.refresh()
+        #expect(await world.settle())
+        await world.pass()
+        #expect(world.rows.count == 4 && !world.center.readFailed && world.center.hasUnread)
+    }
+
+    /// Nothing tells which rows were there at a press without a list: an event may have been lost. So it is told until the list comes.
+    @Test(arguments: [4, 20]) func aFailedReadAllWithoutAListEndsWithTheList(pageSize: Int) async {
+        let world = await world(pageSize: pageSize)
+        world.server.instead = [list: (503, "{}"), NotificationServer.readAll: (503, "{}")]
+        world.connect()
+        #expect(await until { world.center.rows == nil && world.center.failed })
+        await world.pass()
+        world.center.readAll()
+        #expect(await until { world.center.readFailed })
+        world.store([.review])
+        world.server.events = [:]
+        world.server.instead = [:]
+        world.center.refresh()
+        #expect(await world.settle())
+        #expect(!world.center.readFailed && world.rows.count == min(pageSize, 11) && world.center.hasUnread)
+    }
+
+    /// The list comes while that press is out: it is about these rows.
+    @Test func aListDuringAReadAllTellsWhatItIsAbout() async {
+        let world = await world()
+        world.server.instead = [list: (503, "{}"), NotificationServer.readAll: (503, "{}")]
+        world.connect()
+        #expect(await until { world.center.rows == nil && world.center.failed })
+        await world.pass()
+        world.server.holds = { $0 == NotificationServer.readAll }
+        world.center.readAll()
+        #expect(await until { world.server.isHolding })
+        world.server.instead[list] = nil
+        world.center.refresh()
+        #expect(await until { world.rows.count == 10 })
+        world.server.release()
+        #expect(await until { world.center.readFailed })
+        for item in world.server.items["a"]! { world.server.markRead(item.id) }
+        world.store([.review])
+        world.deliver()
+        await world.pass()
+        #expect(unread(world) == [0] && !world.center.readFailed)
+    }
+
+    /// VoiceOver says a failure once, whatever the list does meanwhile, and the next one again.
+    @Test(arguments: [true, false]) func aFailureIsToldOnce(isOfAll: Bool) async {
+        let world = await world()
+        world.server.instead = [NotificationServer.readAll: (503, "{}"), NotificationServer.read: (503, "{}")]
+        if isOfAll { world.center.readAll() } else { world.center.markRead(world.rows[3].id) }
+        #expect(await until { world.center.readFailed })
+        #expect(world.center.readFailures == 1)
+        // A new row, one that is read, a new list, and one that comes after the old rows have gone.
+        world.store([.review])
+        world.server.markRead(world.rows[0].id)
+        world.deliver()
+        await world.pass()
+        #expect(await { await world.center.refreshed(); return world.center.readFailed }())
+        world.server.holds = { $0.hasPrefix(list) }
+        world.connect()
+        await world.pass(.seconds(2))
+        #expect(world.center.rows == nil)
+        world.server.holds = { _ in false }
+        world.server.release(list)
+        #expect(await until { world.isStill && world.rows.count == 11 })
+        // Another one while the first stands.
+        world.center.markRead(world.rows[5].id)
+        await quiet(rounds: 20)
+        #expect(world.center.readFailed && world.center.readFailures == 1)
+        world.center.retryRead()
+        #expect(await until { world.center.readFailed && world.center.readFailures == 2 })
+    }
+
     /// "Read all" takes over what a tap could not do.
     @Test func aFailedRowEndsWithReadAll() async {
         let world = await world()
